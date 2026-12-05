@@ -2,671 +2,318 @@ import Network from '../networking/network.js';
 import GameWorld from '../components/world.js';
 import Paddle from '../components/paddle.js';
 import Puck from '../components/puck.js';
-import ArcadePhysicsManager from '../physics/arcadePhysicsManager.js';
-import MatterPhysicsManager from '../physics/matterPhysicsManager.js';
-import { GameState } from '../gamestate.js';
 import { GameInfoOverlay } from '../utils/overlayInfo.js';
 import HUD from '../components/hud.js';
 
+/**
+ * Multiplayer game scene (server-authoritative).
+ *
+ *  - The server simulates puck, paddles, goals, score and clock.
+ *  - This scene sends only the local paddle target ("input", ~30Hz) and renders:
+ *      * local paddle  -> immediately (client-side prediction)
+ *      * puck/opponent -> interpolated between server snapshots, rendered a
+ *                         small, fixed delay in the past so motion is smooth
+ *                         despite network jitter.
+ *  - The server always mirrors coordinates so this client is always "bottom".
+ */
+
+// Defaults match the server; overwritten by the server's `game_start` config.
+const DEFAULT_TABLE = { W: 506, H: 900, WALL: 20, PUCK_R: 18, PADDLE_R: 36 };
+const INPUT_INTERVAL_MS = 33;        // max paddle-input send rate (~30Hz)
+const INTERP_DELAY_MS = 90;          // render this far behind the newest snapshot
+const MAX_EXTRAPOLATION_MS = 100;    // if snapshots run dry, extrapolate at most this long
+const SNAPSHOT_BUFFER = 40;
+const PING_INTERVAL_MS = 2000;
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 class Game extends Phaser.Scene {
   constructor() {
     super({ key: 'Game' });
-    this.isGoal = false;
-    this.goals = 0;
-    this.remoteGoals = 0;
-    this.remotePlayer = {};
-    this.isNearPaddle = false;
-    this.isNearFrame = false;
-    this.serverSnapshot = null;
-    // console.log = function () { };
-
-    this.gameSettings = {
-      puckMass: parseFloat(document.querySelector('#puck-mass').value),
-      paddleMass: parseFloat(document.querySelector('#paddle-mass').value),
-      puckSpeed: parseFloat(document.querySelector('#puck-speed').value),
-      paddleSpeed: parseFloat(document.querySelector('#paddle-speed').value),
-    }
-
-
-    console.log(this);
-
-    this.logs = {
-      latency: document.querySelector('.latency'),
-    }
+    this.logs = { latency: document.querySelector('.latency') };
   }
+
   preload() {
     this.room = this.scene.get('PlayerJoinScene').gameRoom;
     this.players = this.scene.get('PlayerJoinScene').players;
-    this.physicsManager = null;
   }
 
   create() {
-
+    // ---- per-match state (scene instances are reused between matches) ----
+    this.table = { ...DEFAULT_TABLE };
+    this.paddleBounds = this.defaultPaddleBounds();
+    this.snapshots = [];
+    this.clockOffset = null;       // (client Date.now() - server Date.now()), tracked near its minimum
+    this.epoch = -1;
+    this.phase = 'loading';        // loading | countdown | playing | goal | over
+    this.inputSeq = 0;
+    this.inputDirty = false;
+    this.lastInputSent = 0;
+    this.rtt = 0;
+    this.localTarget = null;
 
     this.add.image(0, 0, 'background').setOrigin(0).setDisplaySize(this.scale.width, this.scale.height).setDepth(-1);
-    this.music = this.sound.add('glitch', { volume: 0.8 });
+    this.goalSfx = this.sound.add('glitch', { volume: 0.8 });
     this.bgMusic = this.sound.add('bg-music', { volume: 0.3 });
-    // this.bgMusic.play({ loop: true });
-    // this.bgMusicNeon = this.sound.add('neon', { volume: 0.05 });
     this.puckhit = this.sound.add('hit', { volume: 1 });
 
-    // console.log(this.game.config.physics.default);
-
-    this.scaleFactor = this.sys.game.config.physics.scaleFactor;
-    // Choose Physics Manager (Arcade or Matter)
-    if (this.game.config.physics.default === 'matter') {
-      this.physicsManager = new MatterPhysicsManager(this);
-    } else {
-      this.physicsManager = new ArcadePhysicsManager(this);
-    }
-
     this.gameFrame = new GameWorld(this);
-    this.gameState = new GameState(this);
     this.infoOverlay = new GameInfoOverlay(this);
     this.hud = new HUD(this);
-this.physics.world.setBounds(this.gameFrame.frameX, this.gameFrame.frameY , this.gameFrame.frameWidth , this.gameFrame.frameHeight );
 
-    console.log(this.gameFrame);
+    if (!this.anims.exists('impactAnim')) {
+      this.anims.create({
+        key: 'impactAnim',
+        frames: this.anims.generateFrameNumbers('impactEffect', { start: 2, end: 5 }),
+        frameRate: 15,
+        repeat: 0
+      });
+    }
 
-    console.log("Game State: ", this.gameState);
+    // ---- sprites (render-only; physics lives on the server) ----
+    const start = this.toScreen(this.table.W / 2, this.table.H / 2);
+    this.puck = new Puck(this, start.x, start.y, 'puck', this.table.PUCK_R);
+    const myStart = this.paddleStart();
+    const myScreen = this.toScreen(myStart.x, myStart.y);
+    this.paddle = new Paddle(this, myScreen.x, myScreen.y, 'paddle1', { radius: this.table.PADDLE_R, interactive: true });
+    const oppScreen = this.toScreen(this.table.W - myStart.x, this.table.H - myStart.y);
+    this.paddle2 = new Paddle(this, oppScreen.x, oppScreen.y, 'paddle1', { radius: this.table.PADDLE_R });
+    this.localTarget = { ...myStart };
 
-    this.anims.create({
-      key: 'impactAnim',
-      frames: this.anims.generateFrameNumbers('impactEffect', { start: 2, end: 5 }), // Adjust frame count
-      frameRate: 15,
-      repeat: 0
-    });
-
-    this.puck = new Puck(this, this.gameState.puck.x, this.gameState.puck.y, "puck");
-    this.paddle = new Paddle(this, this.gameState.paddles.player1.x, this.gameState.paddles.player1.y, "paddle1");
-    this.paddle2 = new Paddle(this, this.gameState.paddles.player2.x, this.gameState.paddles.player2.y, "paddle1");
-
-    console.log(this.puck)
-
-    this.paddle2.disableInteractive();
-    // this.paddle2.setImmovable(false);
-    // this.paddle2.body.setDirectControl(false);
-
-    this.fixPaddlePosition();
-
-    if (!this.players[0].isHost)
-      this.paddle.setCircle(1, this.paddle.body.halfWidth, this.paddle.body.halfHeight);
-
-    // Render Player Avatars
     this.renderPlayer(this.players[0], 5, 50);
     this.renderPlayer(this.players[1], this.scale.width - 50, 50);
-    this.addRemotePlayer(this.players[1]);
 
-    // In create:
-    const paddleRadius = this.paddle.displayWidth / 2;
-
-    const paddleCircle = new Phaser.Geom.Circle(0, 0, paddleRadius);
-
+    // paddle glow
+    const paddleCircle = new Phaser.Geom.Circle(0, 0, this.paddle.displayWidth / 2);
     const emitter = this.add.particles(0, 0, 'trail', {
-      speed: 30, // Set to 0, we'll apply custom velocity
+      speed: 30,
       lifespan: 1000,
       frequency: 10,
       scale: { start: 0.2, end: 0 },
       blendMode: 'ADD',
-      emitZone: {
-        type: 'edge',
-        source: paddleCircle,
-        quantity: 100,
-        seamless: false
-      }
+      emitZone: { type: 'edge', source: paddleCircle, quantity: 100, seamless: false }
     });
-
     emitter.startFollow(this.paddle);
     emitter.setDepth(0);
 
-    // 🔁 Apply outward velocity to each emitted particle
-    // emitter.on('particleEmit', (particle) => {
-    //   const dx = particle.x - this.paddle.x;
-    //   const dy = particle.y - this.paddle.y;
-    //   const angle = Math.atan2(dy, dx);
-    //   const speed = 90;
-
-    //   particle.velocityX = Math.cos(angle) * speed;
-    //   particle.velocityY = Math.sin(angle) * speed;
-    // });
-
-
-
-    // this.physics.add.collider(this.paddle, this.gameFrame.frameParts)
-    // this.physics.add.collider(this.puck, this.gameFrame.frameParts, (puck, frame) => {
-    //   this.puckhit.play();
-    //   // puck.body.setVelocity(puck.body.velocity.y*0.7 , puck.body.velocity.y*0.7);
-    // }
-    // )
-    // this.physics.add.collider(this.puck, this.paddle, (puck, paddle) => {
-    //   this.puckhit.play();
-    //   // emitter.explode(50, this.puck.body.position.x , this.puck.body.position.y);
-    //   // console.log(this.puck.body.velocity);
-    //   const puckVirtualX = (this.puck.body.position.x - this.gameFrame.frameX) / this.gameFrame.scaleFactor;
-    //   const puckVirtualY = (this.puck.body.position.y - this.gameFrame.frameY) / this.gameFrame.scaleFactor;
-
-    //   const puckVirtualVelocityX = this.puck.body.velocity.x / this.gameFrame.scaleFactor;
-    //   const puckVirtualVelocityY = this.puck.body.velocity.y / this.gameFrame.scaleFactor;
-
-    //   // this.puck.setVelocity(puckVirtualVelocityX , puckVirtualVelocityY );
-
-    //   // this.sendPuckData({
-    //   //   x: puckVirtualX,
-    //   //   y: puckVirtualY,
-    //   //   vx: puckVirtualVelocityX,
-    //   //   vy: puckVirtualVelocityY
-    //   // });
-
-    // });
-    // this.physics.add.collider(this.puck, this.paddle2, (puck, paddle) => {
-    //   this.puckhit.play();
-    //   const puckVirtualX = (this.puck.body.position.x - this.gameFrame.frameX) / this.gameFrame.scaleFactor;
-    //   const puckVirtualY = (this.puck.body.position.y - this.gameFrame.frameY) / this.gameFrame.scaleFactor;
-
-    //   const puckVirtualVelocityX = this.puck.body.velocity.x / this.gameFrame.scaleFactor;
-    //   const puckVirtualVelocityY = this.puck.body.velocity.y / this.gameFrame.scaleFactor;
-
-    //   // this.puck.setVelocity(puckVirtualVelocityX , puckVirtualVelocityY );
-
-    //   // this.sendPuckData({
-    //   //   x: puckVirtualX,
-    //   //   y: puckVirtualY,
-    //   //   vx: puckVirtualVelocityX,
-    //   //   vy: puckVirtualVelocityY
-    //   // });
-    // });
-    // this.physics.add.overlap(this.puck, this.gameFrame.goals, (puck, goal) => {
-    //   console.log(goal.texture.key);
-    //   if (!this.players[0].isHost) return;
-
-    //   Network.sendMessage('Goal', { goal: goal.texture.key });
-    //   // this.pause();
-    //   this.handleGoal({ goal: goal.texture.key == 'goal-top' ? 'goal-bottom' : 'goal-top' });
-    // }, null, this);
-
-    // When dragging, set the ball's position to follow the mouse pointer
-    this.input.on("drag", (pointer, gameObject, dragX, dragY) => {
-
-      const x = Phaser.Math.Clamp(pointer.x, this.gameFrame.frameX + 50, this.gameFrame.frameX + this.gameFrame.frameWidth - 50);
-      const y = Phaser.Math.Clamp(pointer.y, this.gameFrame.frameY + 50, this.gameFrame.frameY + this.gameFrame.frameHeight - 50);
-
-      // Network delay
-      this.time.delayedCall(1, () => {
-        gameObject.setPosition(x, y);
-      })
-
-
-
-      // In Player A's drag handler (old /)
-      const virtualX = (x - this.gameFrame.frameX) / this.gameFrame.scaleFactor;
-      const virtualY = (y - this.gameFrame.frameY) / this.gameFrame.scaleFactor;
-      const vx = gameObject.body.velocity.x / this.gameFrame.scaleFactor;
-      const vy = gameObject.body.velocity.y / this.gameFrame.scaleFactor;
-
-      this.gameState.updatePaddle('player1', virtualX, virtualY, vx, vy);
-
-      // console.log(this.gameState.getState().paddles.player1);
+    // ---- local paddle: follows the pointer immediately, clamped to my half ----
+    this.input.on('drag', (pointer) => {
+      if (this.phase === 'over') return;
+      const sf = this.gameFrame.scaleFactor;
+      const vx = (pointer.x - this.gameFrame.frameX) / sf;
+      const vy = (pointer.y - this.gameFrame.frameY) / sf;
+      this.setLocalPaddle(vx, vy);
     });
-
-
-    // In preload:
-    // small soft white dot
-
-
-    // emitter.setDepth(0);
-
-
-
-    this.events.on('update', () => {
-      // const speed = this.paddle.body.velocity.length();
-      // emitter.setFrequency(Math.max(50 , 100 - speed));
-    });
-
-
 
     this.registerListener();
 
-    this.infoOverlay.show('Game Started', 2000);
-    this.time.delayedCall(2000, () => {
-      this.infoOverlay.hide();
-      this.startGame();
-      console.log('Paddle2 Position: ', this.paddle2.body.position);
-    })
-
-  }
-
-
-
-  hitFrame(puck, framePart) {
-
-    framePart.play(framePart.texture.key + 'Hit');
-    // Create impact effect at collision point
-    const impact = this.physics.add.sprite(puck.x - 30, puck.y, 'impactEffect');
-    impact.setScale(0.05).play('impactAnim');
-
-    // Remove the impact effect after animation completes
-    impact.on('animationcomplete', () => {
-      impact.destroy();
+    this.pingTimer = this.time.addEvent({
+      delay: PING_INTERVAL_MS,
+      loop: true,
+      callback: () => Network.sendMessage('ping', Date.now()),
     });
+    Network.sendMessage('ping', Date.now());
+
+    // Tell the server this client is ready; it starts the countdown once both are loaded.
+    Network.sendMessage('client_loaded', {});
+
+    this.events.once('shutdown', () => this.pingTimer && this.pingTimer.remove());
   }
 
+  /* ───────────────────────── coordinate helpers ───────────────────────── */
 
-  update(delta) {
-
-
-
-
-    if (!this.serverSnapshot) return;
-
-    // console.log('Received Game State: ', gameState);
-    const { puck, players, timestamp } = this.serverSnapshot;
-
-    this.logs.latency.innerHTML = `
-    Latency: ${(Date.now() - timestamp)}ms
-    `;
-
-    // console.table({
-    //   puck1x: gameState.puck.x,
-    //   puck2x: this.puck.body.position.x,
-    //   puck1y: gameState.puck.y,
-    //   puck2y: this.puck.body.position.y,
-    // })
-
-    const lerpFactor = 0.4;
-
-    if (Date.now() - timestamp > 200) return;
-    const targetX = puck.x * this.gameFrame.scaleFactor + this.gameFrame.frameX;
-    const targetY = puck.y * this.gameFrame.scaleFactor;
-
-    const newX = Phaser.Math.Linear(this.puck.x, targetX, lerpFactor);
-    const newY = Phaser.Math.Linear(this.puck.y, targetY, lerpFactor);
-
-
-
-    this.puck.setPosition(newX, newY);
-
-    // this.puck.setVelocity(gameState.puck.velocityX * this.gameFrame.scaleFactor, gameState.puck.velocityY * this.gameFrame.scaleFactor);
-
-
-    const targetVX = puck.vx * this.gameFrame.scaleFactor;
-    const targetVY = puck.vy * this.gameFrame.scaleFactor;
-
-    this.puck.body.velocity.x = Phaser.Math.Linear(this.puck.body.velocity.x, targetVX, lerpFactor);
-    this.puck.body.velocity.y = Phaser.Math.Linear(this.puck.body.velocity.y, targetVY, lerpFactor);
-
-
-
-
-
-    // this.resetPuckIfOutOfBounds(this.puck, this.gameFrame.bounds, 5);
-
-    // const puckVirtualX = (this.puck.body.position.x - this.gameFrame.frameX) / this.gameFrame.scaleFactor;
-    // const puckVirtualY = (this.puck.body.position.y - this.gameFrame.frameY) / this.gameFrame.scaleFactor;
-    // const puckVirtualVelocityX = this.puck.body.velocity.x / this.gameFrame.scaleFactor;
-    // const puckVirtualVelocityY = this.puck.body.velocity.y / this.gameFrame.scaleFactor;
-
-    // this.gameState.updatePuck(puckVirtualX, puckVirtualY, puckVirtualVelocityX, puckVirtualVelocityY);
-    // this.gameState.updateTimestamp();
-    // // this.gameState.
-
-    // const d = Phaser.Math.Distance.Between(this.paddle.body.center.x, this.paddle.body.center.y, this.puck.body.center.x, this.puck.body.center.y);
-    // this.isNearPaddle = d < 100 ? true : false;
-
-    // for (const part of this.gameFrame.frameParts) {
-    //   const dF = Phaser.Math.Distance.Between(
-    //     this.puck.body.position.x,
-    //     this.puck.body.position.y,
-    //     part.x,
-    //     part.y
-    //   );
-
-    //   this.puckDistance = dF;
-    //   this.isNearFrame = dF < 150;
-
-    //   if (dF < 150) break;
-    // }
-
-
-
-    // HUD Updates
-    // this.hud.update(delta);
-    // Simulate remote player movement (Replace with actual WebSocket data)
-
+  defaultPaddleBounds() {
+    const { W, H, WALL, PADDLE_R } = this.table;
+    return { minX: WALL + PADDLE_R, maxX: W - WALL - PADDLE_R, minY: H / 2 + PADDLE_R, maxY: H - WALL - PADDLE_R };
   }
 
-  isPuckOutOfBounds(puck, worldBounds) {
-    return (
-      puck.body.position.x < worldBounds.x ||
-      puck.body.position.x > worldBounds.x + worldBounds.width ||
-      puck.body.position.y < worldBounds.y ||
-      puck.body.position.y > worldBounds.y + worldBounds.height
-    );
+  paddleStart() {
+    return { x: this.table.W / 2, y: this.paddleBounds.maxY - 14 };
   }
 
-  resetPuckIfOutOfBounds(puck, worldBounds, buffer = 5) {
-    const velX = puck.body.velocity.x;
-    const velY = puck.body.velocity.y;
+  toScreen(vx, vy) {
+    const sf = this.gameFrame.scaleFactor;
+    return { x: this.gameFrame.frameX + vx * sf, y: this.gameFrame.frameY + vy * sf };
+  }
 
-    let reset = false;
+  setLocalPaddle(vx, vy) {
+    const b = this.paddleBounds;
+    const x = clamp(vx, b.minX, b.maxX);
+    const y = clamp(vy, b.minY, b.maxY);
+    this.localTarget = { x, y };
+    const s = this.toScreen(x, y);
+    this.paddle.setPosition(s.x, s.y);
+    this.inputDirty = true;
+  }
 
-    if (puck.body.position.x < worldBounds.x) {
-      puck.body.position.x = worldBounds.x + buffer;
-      reset = true;
-    } else if (puck.body.position.x > worldBounds.width + worldBounds.x) {
-      puck.body.position.x = worldBounds.width - buffer;
-      reset = true;
+  /* ───────────────────────── frame loop ───────────────────────── */
+
+  update(time, delta) {
+    this.flushInput();
+    this.renderRemote();
+  }
+
+  flushInput() {
+    if (!this.inputDirty || this.phase === 'loading' || this.phase === 'over') return;
+    const now = performance.now();
+    if (now - this.lastInputSent < INPUT_INTERVAL_MS) return;
+    this.lastInputSent = now;
+    this.inputDirty = false;
+    Network.sendMessage('input', { seq: ++this.inputSeq, x: this.localTarget.x, y: this.localTarget.y });
+  }
+
+  /** Interpolate puck + opponent paddle between buffered server snapshots. */
+  renderRemote() {
+    const s = this.snapshots;
+    if (!s.length || this.clockOffset === null) return;
+
+    const renderTime = Date.now() - this.clockOffset - INTERP_DELAY_MS;
+
+    // newest snapshot at or before renderTime
+    let k = -1;
+    for (let i = s.length - 1; i >= 0; i--) {
+      if (s[i].t <= renderTime) { k = i; break; }
     }
 
-    if (puck.body.position.y < worldBounds.y) {
-      puck.body.position.y = worldBounds.y + buffer;
-      reset = true;
-    } else if (puck.body.position.y > worldBounds.height + worldBounds.y) {
-      puck.body.position.y = worldBounds.height - buffer;
-      reset = true;
+    let puck, opp;
+    if (k === -1) {
+      puck = s[0].puck; opp = s[0].opp;
+    } else if (k === s.length - 1) {
+      // buffer ran dry: short, capped extrapolation
+      const last = s[k];
+      const dt = Math.min(renderTime - last.t, MAX_EXTRAPOLATION_MS) / 1000;
+      const r = this.table.PUCK_R + this.table.WALL;
+      puck = {
+        x: clamp(last.puck.x + last.puck.vx * dt, r, this.table.W - r),
+        y: clamp(last.puck.y + last.puck.vy * dt, 0, this.table.H),
+      };
+      opp = { x: last.opp.x, y: last.opp.y };
+    } else {
+      const a = s[k], b = s[k + 1];
+      if (a.e !== b.e) {
+        puck = b.puck; opp = b.opp; // teleport (new round): never blend across it
+      } else {
+        const t = clamp((renderTime - a.t) / (b.t - a.t), 0, 1);
+        puck = { x: lerp(a.puck.x, b.puck.x, t), y: lerp(a.puck.y, b.puck.y, t) };
+        opp = { x: lerp(a.opp.x, b.opp.x, t), y: lerp(a.opp.y, b.opp.y, t) };
+      }
     }
 
-    if (reset) {
-      puck.body.setVelocity(velX, velY);
-    }
+    const ps = this.toScreen(puck.x, puck.y);
+    this.puck.setPosition(ps.x, ps.y);
+    const os = this.toScreen(opp.x, opp.y);
+    this.paddle2.setPosition(os.x, os.y);
+
+    // drop snapshots we will never need again (keep one before k for interpolation)
+    if (k > 1) this.snapshots.splice(0, k - 1);
   }
 
-
-  renderPlayer(player, x, y) {
-    this.add.text(x, y, player.name, {
-      fontSize: '16px',
-      fill: '#fff'
-    });
-  }
-
-  addRemotePlayer(player) {
-    this.remotePlayer.name = player.name;
-    this.remotePlayer.id = player.id;
-  }
-
-  sendPlayerPosition() {
-    // console.log('Sending Player Position: ', position); 
-    var state = this.gameState.getState();
-    var playerPosition = state.paddles.player1;
-    playerPosition.timeStamp = state.timestamp;
-    Network.sendMessage('position', playerPosition);
-  }
-
-  resize() {
-    // this.gameFrame.frameParts.forEach(part => part.destroy());
-    // this.puck.destroy();
-    // this.paddle.destroy();
-    // this.gameFrame.bg.destroy()
-    //this.create()
-    //this.gameFrame = new GameWorld(this);
-  }
+  /* ───────────────────────── network handlers ───────────────────────── */
 
   registerListener() {
-    // Network.addMessageListener('remote_position', (message) => this.receiveRemotePosition(message));
-    // Network.addMessageListener('remote_puck_data', (message) => this.receivePuckData(message));
-
-    Network.addMessageListener('game_state', (message) => this.receiveGameState(message));
-    Network.addMessageListener('clientInputs', (message) => { this.receiveClientInputs(message) });
-    Network.addMessageListener('pause', (message) => { console.log('Host Pause'); this.pause(); });
-    Network.addMessageListener('resume', (message) => { console.log('Host REsume'); this.resume() });
-    Network.addMessageListener('reset', (message) => this.reset());
-    Network.addMessageListener('Goal', (message) => { console.log("Host Goal"); this.handleGoal(message); });
-    Network.addMessageListener('match_timer', (time) => { console.log(time); this.hud.update(time.remaining); })
-    Network.addMessageListener('game_over', (message) => {
-      console.log(message);
-      let result = this.players[0].name == message.winner ? 'win' : 'lose'
-      if (message.winner == 'Draw') result = 'draw';
-      this.gameOver({ scores: message.scores, result });
-
-    })
+    Network.addMessageListener('game_start', (m) => this.onGameStart(m));
+    Network.addMessageListener('game_state', (m) => this.receiveGameState(m));
+    Network.addMessageListener('Goal', (m) => this.handleGoal(m));
+    Network.addMessageListener('reset', (m) => this.handleReset(m));
+    Network.addMessageListener('match_timer', (m) => this.hud.update(m.remaining));
+    Network.addMessageListener('pong', (t) => this.onPong(t));
+    Network.addMessageListener('game_over', (m) => this.onGameOver(m));
   }
 
-  fixPaddlePosition() {
-    const virtualX = (this.gameFrame.frameWidth / 2) / this.gameFrame.scaleFactor;
-    const virtualY = (this.gameFrame.frameHeight - 50) / this.gameFrame.scaleFactor;
-    this.gameState.updatePaddle('player1', virtualX, virtualY, 0, 0);
-  }
-
-  /*Handlers*/
-  handleGoal(data) {
-    console.log('Goal Data From Host:', data);
-    if (this.gameState.isGoal) return;
-    this.bgMusic.setVolume(0.1);
-    this.music.play();
-    // this.bgMusic.pl();
-    this.gameState.isGoal = true;
-
-    if (data.goal == 'goal-top') {
-      this.hud.addGoal('player1');
-    } else {
-      this.hud.addGoal('player2');
+  onGameStart({ countdown, config }) {
+    if (config && config.table) {
+      this.table = { ...this.table, ...config.table };
+      if (config.paddleBounds) this.paddleBounds = config.paddleBounds;
+      this.puck.setRadius(this.table.PUCK_R);
+      this.paddle.setRadius(this.table.PADDLE_R);
+      this.paddle2.setRadius(this.table.PADDLE_R);
     }
+    this.phase = 'countdown';
+    this.bgMusic.play({ loop: true });
 
-    // this.hud.addGoal('player1');
-
-    // Port network Here
-    if (this.players[0].isHost)
-      Network.sendMessage('pause', this.gameState.getState());
-    this.pause();
-    this.infoOverlay.show('Goal', 2000);
-    this.cameras.main.shake(500, 0.005)
-    // this.cameras.main.flash(250, 255, 255, 255);
-    this.tweens.add({
-      targets: this.puck,
-      alpha: 0,
-      duration: 100,
-      ease: 'Linear'
+    const steps = Math.round(countdown / 1000);
+    for (let i = 0; i < steps; i++) {
+      this.time.delayedCall(i * 1000, () => this.infoOverlay.show(String(steps - i), 900));
+    }
+    this.time.delayedCall(countdown, () => {
+      this.infoOverlay.show('Go!', 500);
+      this.phase = 'playing';
     });
-
-
-    this.time.delayedCall(2000, () => {
-      this.reset();
-      this.tweens.add({
-        targets: this.puck,
-        alpha: 1,
-        duration: 100,
-        ease: 'Linear'
-      });
-      this.resume();
-      // Port network Here
-      if (this.players[0].isHost)
-        Network.sendMessage('resume', this.gameState.getState());
-
-      this.bgMusic.setVolume(0.3);
-    }, [], this);
   }
 
-  /*Network Physics Implementation (New)*/
-  sendClientInputs() {
+  receiveGameState(snap) {
+    // Track clock offset near its minimum so jitter does not shift the timeline.
+    const sample = Date.now() - snap.t;
+    if (this.clockOffset === null || sample < this.clockOffset) this.clockOffset = sample;
+    else this.clockOffset += (sample - this.clockOffset) * 0.02;
 
+    this.snapshots.push(snap);
+    if (this.snapshots.length > SNAPSHOT_BUFFER) this.snapshots.shift();
+
+    if (snap.hits) {
+      // play effects when the interpolated view reaches this moment
+      this.time.delayedCall(INTERP_DELAY_MS, () => snap.hits.forEach((h) => this.playHit(h)));
+    }
   }
 
-  receiveClientInputs(input) {
-    // console.log('Paddle2 Position: ' , input);
-    // console.log('Client Inputs: ', input);
-    const { x, y, vx, vy, timeStamp } = input;
-    const flippedY = this.gameFrame.virtualHeight - y;
-    const flippedX = this.gameFrame.virtualWidth - x;
-    const screenX = flippedX * this.gameFrame.scaleFactor + this.gameFrame.frameX //+ this.paddle2.body.halfWidth;
-    const screenY = flippedY * this.gameFrame.scaleFactor + this.gameFrame.frameY// + this.paddle2.body.halfHeight;
-
-    this.gameState.getState().paddles.player2.timeStamp = timeStamp;
-
-    const delta = (Date.now() - timeStamp) > 0 ? (Date.now() - timeStamp) / 1000 : 0;
-    const dx = vx * delta * this.gameFrame.scaleFactor;
-    const dy = vy * delta * this.gameFrame.scaleFactor;
-
-    // console.log("Receving:" , screenX, screenY - this.gameFrame.frameHeight);
-    // this.remotePlayer.paddle.setPosition(screenX, screenY);
-    this.paddle2.setPosition(screenX, screenY);
-    // this.physics.moveTo(this.paddle2 , (screenX ) , (screenY ) ,  700)
-    // this.paddle2.setVelocity(-vx*this.gameFrame.scaleFactor , -vy*this.gameFrame.scaleFactor)
-
+  playHit({ k, x, y, s }) {
+    this.puckhit.play({ volume: clamp(s / 600, 0.15, 1) });
+    const p = this.toScreen(x, y);
+    const impact = this.add.sprite(p.x, p.y, 'impactEffect').setScale(k === 'p' ? 0.06 : 0.04).setDepth(2);
+    impact.play('impactAnim');
+    impact.on('animationcomplete', () => impact.destroy());
   }
 
-  sendGameState() {
-    // console.log('Host Game State: ' , this.gameState.getState());
-    // Network.sendMessage('game_state', this.gameState.getState());
+  handleGoal({ scorer, scores }) {
+    this.phase = 'goal';
+    this.bgMusic.setVolume(0.1);
+    this.goalSfx.play();
+    this.hud.setScores(scores.you, scores.opp);
+    this.infoOverlay.show(scorer === 'you' ? 'Goal!' : 'Goal', 2000);
+    this.cameras.main.shake(500, 0.005);
+    this.tweens.add({ targets: this.puck, alpha: 0, duration: 100, ease: 'Linear' });
   }
 
-  receiveGameState(gameState) {
+  handleReset({ epoch, scores }) {
+    this.epoch = epoch;
+    this.snapshots.length = 0;           // nothing from before the reset may be rendered
+    this.phase = 'playing';
+    this.infoOverlay.hide();
+    if (scores) this.hud.setScores(scores.you, scores.opp);
 
-    this.serverSnapshot = gameState;
+    const c = this.toScreen(this.table.W / 2, this.table.H / 2);
+    this.puck.setPosition(c.x, c.y);
+    this.tweens.add({ targets: this.puck, alpha: 1, duration: 100, ease: 'Linear' });
 
-
-
-    return;
-
-    if (this.puck.body.touching.none === false) return;
-
-    // console.log(Date.now() - gameState.paddles.player2.timeStamp);
-    // const { puck, paddles, timestamp } = gameState;
-    // // if(Date.now() - gameState.paddles.player2.timeStamp > 60) return;
-    // const diff = Date.now() - gameState.paddles.player2.timeStamp;
-    // const delta = (!isNaN(diff) || diff > 0) ? diff / 1000 : 0;
-
-    // if (diff > 160) return;
-
-    // var dx = ((this.puck.body.velocity.x) * delta) / this.gameFrame.scaleFactor;
-    // var dy = ((this.puck.body.velocity.y) * delta) / this.gameFrame.scaleFactor;
-
-    // if (this.isNearPaddle || this.isNearFrame) {
-    //   dx = 0;
-    //   dy = 0;
-    // }
-
-
-
-    // console.log('Latency: ', Date.now() - timestamp, 'ms');
-
-
-
-    const puckFlippedY = this.gameFrame.virtualHeight - puck.y - this.puck.body.halfHeight;
-    const puckFlippedX = this.gameFrame.virtualWidth - puck.x - this.puck.body.halfWidth;
-    const puckScreenX = puckFlippedX * this.gameFrame.scaleFactor + this.gameFrame.frameX;
-    const puckScreenY = puckFlippedY * this.gameFrame.scaleFactor + this.gameFrame.frameY;
-
-    // POsition interpolation 
-
-    // const currentPuckX = this.puck.body.position.x;
-    // const currentPuckY = this.puck.body.position.y;
-    // const newPuckX = Phaser.Math.Linear(currentPuckX + this.puck.body.halfWidth, puckScreenX + dx, 0.15);
-    // const newPuckY = Phaser.Math.Linear(currentPuckY + this.puck.body.halfHeight, puckScreenY + dy, 0.15);
-
-    // this.puck.setPosition(newPuckX, newPuckY);
-
-
-    this.logs.latency.innerHTML = `
-    Latency: ${delta * 1000}ms
-    <br>
-    dx: ${Math.round(dx)}px
-    <br> 
-    dy: ${Math.round(dy)}px
-    <br> 
-    puckx: ${Math.round(this.puck.body.position.x)}px
-    <br> 
-    pucky: ${Math.round(this.puck.body.position.y)}px
-    <br> 
-    HostX: ${Math.round(puck.x)}px
-    <br> 
-    HostY: ${Math.round(puck.y)}px
-    <br>
-    PredictedX: ${Math.round(puckScreenX + dx)}px
-    <br>
-    PredictedY: ${Math.round(puckScreenY + dy)}px
-    <br>
-    NearPaddle: ${this.isNearPaddle}
-    <br>
-    NearFrame: ${this.isNearFrame}
-    <br>
-    PuckDistance: ${this.puckDistance}px
-
-    `;
-
-
-
-    const puckVelocityX = puck.vx * this.gameFrame.scaleFactor;
-    const puckVelocityY = puck.vy * this.gameFrame.scaleFactor;
-
-
-    // Velocity Interpolation
-    const currentVx = this.puck.body.velocity.x // this.gameFrame.scaleFactor;
-    const currentVy = this.puck.body.velocity.y // this.gameFrame.scaleFactor;
-
-    const newVx = Phaser.Math.Linear(currentVx, puckVelocityX, 0.89);
-    const newVy = Phaser.Math.Linear(currentVy, puckVelocityY, 0.89);
-
-    // this.puck.setVelocity(-puckVelocityX, -puckVelocityY);
-
-    this.puck.setVelocity(-newVx, -newVy);
-
-    this.receiveClientInputs(paddles.player1)
-
+    const start = this.paddleStart();
+    this.setLocalPaddle(start.x, start.y);
+    const o = this.toScreen(this.table.W - start.x, this.table.H - start.y);
+    this.paddle2.setPosition(o.x, o.y);
+    this.bgMusic.setVolume(0.3);
   }
 
-  /*Network Physics Implementation (End)*/
-
-  reset() {
-    console.log("Reset Game State");
-    this.gameState.reset();
-    // this.gameState.reset();
-    this.puck.setVelocity(0, 0);
-    this.paddle.setVelocity(0, 0);
-    this.paddle.setPosition(this.gameState.paddles.player1.x, this.gameState.paddles.player1.y);
-    this.paddle2.setPosition(this.gameState.paddles.player2.x, this.gameState.paddles.player2.y);
-    this.puck.setPosition(this.gameState.puck.x, this.gameState.puck.y);
-    this.gameState.isGoal = false;
-    this.puck.setVisible(true);
-    this.fixPaddlePosition();
+  onPong(sentAt) {
+    this.rtt = Date.now() - sentAt;
+    if (this.logs.latency) this.logs.latency.textContent = `Ping: ${this.rtt}ms`;
   }
 
-  pause() {
-    // this.physics.world.pause();
-    // this.gameLoopx.paused = true;
-    // this.gameState.isPaused = true;
-
-
-  }
-
-  gameOver(result) {
-    this.physics.world.pause();
-    this.gameLoopx.paused = true;
-    this.gameState.isPaused = true;
+  onGameOver(message) {
+    this.phase = 'over';
     this.bgMusic.pause();
-    this.scene.launch('GameOver', { result });
+    if (this.pingTimer) this.pingTimer.remove();
+    let result = this.players[0].name == message.winner ? 'win' : 'lose';
+    if (message.winner == 'Draw') result = 'draw';
+    this.scene.launch('GameOver', { result, scores: message.scores });
   }
 
-  resume() {
-    // this.physics.world.resume();
-    // this.gameLoopx.paused = false;
-    // this.gameState.isPaused = false;
+  /* ───────────────────────── misc ───────────────────────── */
 
-
-
+  renderPlayer(player, x, y) {
+    this.add.text(x, y, player.name, { fontSize: '16px', fill: '#fff' });
   }
 
-  startGame() {
-    if (this.players[0].isHost) {
-      this.gameLoopx = this.time.addEvent({
-        delay: 20, // ms 
-        callback: this.sendGameState,
-        callbackScope: this,
-        loop: true,
-        paused: false,
-      });
-    }
-    else {
-      this.gameLoopx = this.time.addEvent({
-        delay: 10, // ms 
-        callback: this.sendPlayerPosition,
-        // args: [this.gameState.getState().paddles.player1],
-        callbackScope: this,
-        loop: true,
-        paused: false,
-      });
-    }
-  }
-
+  resize() { }
 }
 
 export default Game;

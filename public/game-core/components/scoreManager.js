@@ -56,6 +56,13 @@ export default class ScoreManager {
     }
   }
 
+  /** Authoritative scores from the server (you = player1, opponent = player2). */
+  setScores(you, opp) {
+    this.scores.player1 = you;
+    this.scores.player2 = opp;
+    this.updateScoreDisplay();
+  }
+
   updateScoreDisplay() {
     // this.scoreTop.setText(this.getScoreText().p1);
     // this.scoreBottom.setText(this.getScoreText().p2);
