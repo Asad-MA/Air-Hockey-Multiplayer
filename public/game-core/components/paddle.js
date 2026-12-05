@@ -1,31 +1,28 @@
-class Paddle extends Phaser.Physics.Arcade.Sprite {
-    constructor(scene, x, y, texture) {
+/**
+ * Visual paddle. The local paddle is dragged by the player (client-side
+ * prediction, so it feels instant); the opponent paddle is driven by server
+ * snapshots. The server owns the real paddle used for collisions.
+ */
+class Paddle extends Phaser.GameObjects.Image {
+    constructor(scene, x, y, texture, { radius = 36, interactive = false } = {}) {
         super(scene, x, y, texture);
-        this.virtualWidth = 100;
-        this.virtualHeight = 100;
-        this.scaleFactor = scene.gameFrame.scaleFactor;
         scene.add.existing(this);
-        scene.physics.add.existing(this);
-        this.body.setImmovable(true);
-        this.body.setDirectControl(true);
-        this.setFriction(0,0);
-        this.setMaxVelocity(this.scene.gameSettings.paddleSpeed , this.scene.gameSettings.paddleSpeed);
-        this.setMass(this.scene.gameSettings.paddleMass);
-        
-        console.log(this);
+        this.setRadius(radius);
+        this.setDepth(1);
 
-        this.setInteractive({draggable: true});
-        scene.input.setDraggable(this);
-        this.setDisplaySize(this.virtualWidth , this.virtualWidth );
-        this.setCircle(this.body.halfWidth, 0, this.body.halfHeight - this.body.halfWidth);
-        this.setScale(this.scaleFactor / 3.5);
-        
-        // 
-
+        if (interactive) {
+            this.setInteractive({ draggable: true });
+            scene.input.setDraggable(this);
+        }
     }
 
-   
+    /** radius in virtual (server) units */
+    setRadius(radius) {
+        this.virtualRadius = radius;
+        const sf = this.scene.gameFrame.scaleFactor;
+        this.setDisplaySize(radius * 2 * sf, radius * 2 * sf);
+        return this;
+    }
 }
-
 
 export default Paddle;

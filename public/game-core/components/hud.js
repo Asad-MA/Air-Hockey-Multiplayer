@@ -32,6 +32,10 @@ export default class HUD {
     this.scoreManager.addGoal(player);
   }
 
+  setScores(you, opp) {
+    this.scoreManager.setScores(you, opp);
+  }
+
   resetHUD() {
     this.scoreManager.resetScores();
     this.timerManager.reset();
