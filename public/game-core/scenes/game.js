@@ -4,25 +4,38 @@ import Paddle from '../components/paddle.js';
 import Puck from '../components/puck.js';
 import { GameInfoOverlay } from '../utils/overlayInfo.js';
 import HUD from '../components/hud.js';
+import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 
 /**
- * Multiplayer game scene (server-authoritative).
+ * Multiplayer game scene – client-side prediction + server reconciliation.
  *
- *  - The server simulates puck, paddles, goals, score and clock.
- *  - This scene sends only the local paddle target ("input", ~30Hz) and renders:
- *      * local paddle  -> immediately (client-side prediction)
- *      * puck/opponent -> interpolated between server snapshots, rendered a
- *                         small, fixed delay in the past so motion is smooth
- *                         despite network jitter.
- *  - The server always mirrors coordinates so this client is always "bottom".
+ *  - The SAME physics module as the server runs here at a fixed 60Hz, so the
+ *    puck reacts to your paddle immediately (no waiting for the network).
+ *  - Every tick we send one paddle input {seq, x, y} and remember it as "pending".
+ *  - The server sends its authoritative state every tick together with `ack`
+ *    (last input it applied). We load that state and REPLAY all still-pending
+ *    inputs on top of it -> the prediction lands exactly where the server will be.
+ *  - Whatever small error remains (opponent prediction, packet loss) is not
+ *    snapped: it becomes a visual offset that decays exponentially, so objects
+ *    glide to the corrected position instead of jumping.
+ *  - Rendering interpolates between the last two sim ticks, so motion is smooth
+ *    on 60/120/144Hz displays alike.
+ *
+ * The server mirrors coordinates, so this client is always the "host" (bottom)
+ * in its own simulation and the opponent is the "guest" (top).
  */
 
-// Defaults match the server; overwritten by the server's `game_start` config.
-const DEFAULT_TABLE = { W: 506, H: 900, WALL: 20, PUCK_R: 18, PADDLE_R: 36 };
-const INPUT_INTERVAL_MS = 33;        // max paddle-input send rate (~30Hz)
-const INTERP_DELAY_MS = 90;          // render this far behind the newest snapshot
-const MAX_EXTRAPOLATION_MS = 100;    // if snapshots run dry, extrapolate at most this long
-const SNAPSHOT_BUFFER = 40;
+const STEP = 1 / 60;
+const MAX_FRAME = 0.1;              // clamp long frames (tab switch) – never run a death spiral
+const MAX_PENDING = 180;            // 3s of unacknowledged inputs
+const OPP_EXTRAP_MAX_TICKS = 8;     // opponent paddle: constant-velocity guess, capped at ~133ms
+const SMOOTH_TAU = { puck: 0.09, opp: 0.06 };      // seconds, decay of visual correction offset
+const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction is a teleport, not a glide
+// true : draw my paddle exactly at the pointer (lowest latency, but at very fast flicks it can overlap the puck
+//        by up to one tick of motion because collisions are resolved on the 60Hz tick).
+// false: draw it from the simulation like everything else (never overlaps the puck, +<=1 frame latency).
+const DRAW_PADDLE_AT_POINTER = false;
+const LOCAL_HIT_DEDUPE_MS = 120;
 const PING_INTERVAL_MS = 2000;
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -41,17 +54,22 @@ class Game extends Phaser.Scene {
 
   create() {
     // ---- per-match state (scene instances are reused between matches) ----
-    this.table = { ...DEFAULT_TABLE };
-    this.paddleBounds = this.defaultPaddleBounds();
-    this.snapshots = [];
-    this.clockOffset = null;       // (client Date.now() - server Date.now()), tracked near its minimum
+    this.sim = new AirHockeyPhysics();           // replaced with the server's exact parameters on game_start
+    this.bounds = paddleBounds('host');
     this.epoch = -1;
-    this.phase = 'loading';        // loading | countdown | playing | goal | over
-    this.inputSeq = 0;
-    this.inputDirty = false;
-    this.lastInputSent = 0;
+    this.phase = 'loading';                      // loading | countdown | playing | goal | over
+    this.acc = 0;
+    this.seq = 0;
+    this.pending = [];                           // inputs sent but not yet acknowledged
+    this.ticksSinceSnap = 0;
+    this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
+    this.start = paddleStart('host');
+    this.localTarget = { ...this.start };        // where the pointer wants my paddle
+    this.lastLocalHit = { p: 0, w: 0 };
     this.rtt = 0;
-    this.localTarget = null;
+    this.off = { puck: { x: 0, y: 0 }, opp: { x: 0, y: 0 } };   // decaying visual correction
+    this.shown = null;                           // last rendered virtual positions
+    this.prev = this.capture();
 
     this.add.image(0, 0, 'background').setOrigin(0).setDisplaySize(this.scale.width, this.scale.height).setDepth(-1);
     this.goalSfx = this.sound.add('glitch', { volume: 0.8 });
@@ -71,15 +89,11 @@ class Game extends Phaser.Scene {
       });
     }
 
-    // ---- sprites (render-only; physics lives on the server) ----
-    const start = this.toScreen(this.table.W / 2, this.table.H / 2);
-    this.puck = new Puck(this, start.x, start.y, 'puck', this.table.PUCK_R);
-    const myStart = this.paddleStart();
-    const myScreen = this.toScreen(myStart.x, myStart.y);
-    this.paddle = new Paddle(this, myScreen.x, myScreen.y, 'paddle1', { radius: this.table.PADDLE_R, interactive: true });
-    const oppScreen = this.toScreen(this.table.W - myStart.x, this.table.H - myStart.y);
-    this.paddle2 = new Paddle(this, oppScreen.x, oppScreen.y, 'paddle1', { radius: this.table.PADDLE_R });
-    this.localTarget = { ...myStart };
+    // ---- sprites (positions come from the simulation) ----
+    this.puck = new Puck(this, 0, 0, 'puck', TABLE.PUCK_R);
+    this.paddle = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R, interactive: true });
+    this.paddle2 = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R });
+    this.renderFrame(0);
 
     this.renderPlayer(this.players[0], 5, 50);
     this.renderPlayer(this.players[1], this.scale.width - 50, 50);
@@ -97,13 +111,14 @@ class Game extends Phaser.Scene {
     emitter.startFollow(this.paddle);
     emitter.setDepth(0);
 
-    // ---- local paddle: follows the pointer immediately, clamped to my half ----
+    // pointer only sets the target; the fixed tick turns it into motion
     this.input.on('drag', (pointer) => {
       if (this.phase === 'over') return;
       const sf = this.gameFrame.scaleFactor;
-      const vx = (pointer.x - this.gameFrame.frameX) / sf;
-      const vy = (pointer.y - this.gameFrame.frameY) / sf;
-      this.setLocalPaddle(vx, vy);
+      this.localTarget = {
+        x: clamp((pointer.x - this.gameFrame.frameX) / sf, this.bounds.minX, this.bounds.maxX),
+        y: clamp((pointer.y - this.gameFrame.frameY) / sf, this.bounds.minY, this.bounds.maxY),
+      };
     });
 
     this.registerListener();
@@ -121,15 +136,122 @@ class Game extends Phaser.Scene {
     this.events.once('shutdown', () => this.pingTimer && this.pingTimer.remove());
   }
 
-  /* ───────────────────────── coordinate helpers ───────────────────────── */
+  /* ───────────────────────── simulation ───────────────────────── */
 
-  defaultPaddleBounds() {
-    const { W, H, WALL, PADDLE_R } = this.table;
-    return { minX: WALL + PADDLE_R, maxX: W - WALL - PADDLE_R, minY: H / 2 + PADDLE_R, maxY: H - WALL - PADDLE_R };
+  /** Positions (virtual units) of everything we draw, taken from the sim. */
+  capture() {
+    const s = this.sim;
+    return {
+      puck: { x: s.puck.x, y: s.puck.y },
+      me: { x: s.paddles.host.x, y: s.paddles.host.y },
+      opp: { x: s.paddles.guest.x, y: s.paddles.guest.y },
+    };
   }
 
-  paddleStart() {
-    return { x: this.table.W / 2, y: this.paddleBounds.maxY - 14 };
+  /** Opponent paddle target: last server position + capped constant-velocity guess. */
+  oppTarget(ticks) {
+    const k = Math.min(ticks, OPP_EXTRAP_MAX_TICKS) * STEP;
+    return { x: this.oppSnap.x + this.oppSnap.vx * k, y: this.oppSnap.y + this.oppSnap.vy * k };
+  }
+
+  /** One deterministic tick – identical order to the server: inputs -> physics. */
+  simTick(input, oppTicks) {
+    this.sim.setPaddleTarget('host', input.x, input.y);
+    const o = this.oppTarget(oppTicks);
+    this.sim.setPaddleTarget('guest', o.x, o.y);
+    if (this.phase === 'playing') this.sim.step(STEP);
+    else this.sim.stepPaddles(STEP);   // countdown / goal pause
+  }
+
+  fixedTick() {
+    this.prev = this.capture();
+
+    const input = { seq: ++this.seq, x: this.localTarget.x, y: this.localTarget.y };
+    Network.sendMessage('input', { seq: input.seq, e: this.epoch, x: input.x, y: input.y });
+    this.pending.push(input);
+    if (this.pending.length > MAX_PENDING) this.pending.shift();
+
+    this.simTick(input, ++this.ticksSinceSnap);
+
+    // instant feedback for hits we predicted locally
+    const now = performance.now();
+    for (const e of this.sim.drainEvents()) {
+      this.lastLocalHit[e.k] = now;
+      this.playHit(e);
+    }
+  }
+
+  /** Authoritative state arrived: rewind to it, replay pending inputs, smooth the difference. */
+  reconcile(snap) {
+    if (snap.e !== this.epoch || this.phase === 'loading' || this.phase === 'over') return;
+
+    // what is currently on screen (for the visual correction below)
+    const before = this.shown;
+
+    while (this.pending.length && this.pending[0].seq <= snap.ack) this.pending.shift();
+
+    this.sim.loadState({ puck: snap.puck, host: snap.you, guest: snap.opp });
+    this.oppSnap = { x: snap.opp.x, y: snap.opp.y, vx: snap.opp.vx, vy: snap.opp.vy };
+    for (let i = 0; i < this.pending.length; i++) this.simTick(this.pending[i], i + 1);
+    this.ticksSinceSnap = this.pending.length;
+    this.sim.drainEvents();            // replayed collisions already played (or not) – no duplicate effects
+
+    this.prev = this.capture();        // no interpolation across the correction
+    if (before) {
+      const now = this.capture();
+      this.setOffset('puck', before.puck, now.puck);
+      this.setOffset('opp', before.opp, now.opp);
+    }
+  }
+
+  setOffset(key, shown, target) {
+    const dx = shown.x - target.x;
+    const dy = shown.y - target.y;
+    const far = dx * dx + dy * dy > SNAP_DISTANCE[key] * SNAP_DISTANCE[key];
+    this.off[key].x = far ? 0 : dx;
+    this.off[key].y = far ? 0 : dy;
+  }
+
+  /* ───────────────────────── frame loop ───────────────────────── */
+
+  update(time, delta) {
+    const dt = Math.min(delta / 1000, MAX_FRAME);
+    if (this.phase === 'countdown' || this.phase === 'playing' || this.phase === 'goal') {
+      this.acc += dt;
+      while (this.acc >= STEP) {
+        this.acc -= STEP;
+        this.fixedTick();
+      }
+    }
+    this.renderFrame(dt);
+  }
+
+  renderFrame(dt) {
+    const cur = this.capture();
+    const a = clamp(this.acc / STEP, 0, 1);
+
+    const place = (key, sprite, p, c) => {
+      const o = this.off[key];
+      const k = Math.exp(-dt / SMOOTH_TAU[key]);
+      o.x *= k; o.y *= k;
+      const x = lerp(p.x, c.x, a) + o.x;
+      const y = lerp(p.y, c.y, a) + o.y;
+      const s = this.toScreen(x, y);
+      sprite.setPosition(s.x, s.y);
+      return { x, y };
+    };
+
+    const puck = place('puck', this.puck, this.prev.puck, cur.puck);
+    const opp = place('opp', this.paddle2, this.prev.opp, cur.opp);
+
+    // my paddle: simulation position (consistent with the puck) or the raw pointer target
+    const me = DRAW_PADDLE_AT_POINTER
+      ? this.localTarget
+      : { x: lerp(this.prev.me.x, cur.me.x, a), y: lerp(this.prev.me.y, cur.me.y, a) };
+    const m = this.toScreen(me.x, me.y);
+    this.paddle.setPosition(m.x, m.y);
+
+    this.shown = { puck, opp, me };
   }
 
   toScreen(vx, vy) {
@@ -137,83 +259,11 @@ class Game extends Phaser.Scene {
     return { x: this.gameFrame.frameX + vx * sf, y: this.gameFrame.frameY + vy * sf };
   }
 
-  setLocalPaddle(vx, vy) {
-    const b = this.paddleBounds;
-    const x = clamp(vx, b.minX, b.maxX);
-    const y = clamp(vy, b.minY, b.maxY);
-    this.localTarget = { x, y };
-    const s = this.toScreen(x, y);
-    this.paddle.setPosition(s.x, s.y);
-    this.inputDirty = true;
-  }
-
-  /* ───────────────────────── frame loop ───────────────────────── */
-
-  update(time, delta) {
-    this.flushInput();
-    this.renderRemote();
-  }
-
-  flushInput() {
-    if (!this.inputDirty || this.phase === 'loading' || this.phase === 'over') return;
-    const now = performance.now();
-    if (now - this.lastInputSent < INPUT_INTERVAL_MS) return;
-    this.lastInputSent = now;
-    this.inputDirty = false;
-    Network.sendMessage('input', { seq: ++this.inputSeq, x: this.localTarget.x, y: this.localTarget.y });
-  }
-
-  /** Interpolate puck + opponent paddle between buffered server snapshots. */
-  renderRemote() {
-    const s = this.snapshots;
-    if (!s.length || this.clockOffset === null) return;
-
-    const renderTime = Date.now() - this.clockOffset - INTERP_DELAY_MS;
-
-    // newest snapshot at or before renderTime
-    let k = -1;
-    for (let i = s.length - 1; i >= 0; i--) {
-      if (s[i].t <= renderTime) { k = i; break; }
-    }
-
-    let puck, opp;
-    if (k === -1) {
-      puck = s[0].puck; opp = s[0].opp;
-    } else if (k === s.length - 1) {
-      // buffer ran dry: short, capped extrapolation
-      const last = s[k];
-      const dt = Math.min(renderTime - last.t, MAX_EXTRAPOLATION_MS) / 1000;
-      const r = this.table.PUCK_R + this.table.WALL;
-      puck = {
-        x: clamp(last.puck.x + last.puck.vx * dt, r, this.table.W - r),
-        y: clamp(last.puck.y + last.puck.vy * dt, 0, this.table.H),
-      };
-      opp = { x: last.opp.x, y: last.opp.y };
-    } else {
-      const a = s[k], b = s[k + 1];
-      if (a.e !== b.e) {
-        puck = b.puck; opp = b.opp; // teleport (new round): never blend across it
-      } else {
-        const t = clamp((renderTime - a.t) / (b.t - a.t), 0, 1);
-        puck = { x: lerp(a.puck.x, b.puck.x, t), y: lerp(a.puck.y, b.puck.y, t) };
-        opp = { x: lerp(a.opp.x, b.opp.x, t), y: lerp(a.opp.y, b.opp.y, t) };
-      }
-    }
-
-    const ps = this.toScreen(puck.x, puck.y);
-    this.puck.setPosition(ps.x, ps.y);
-    const os = this.toScreen(opp.x, opp.y);
-    this.paddle2.setPosition(os.x, os.y);
-
-    // drop snapshots we will never need again (keep one before k for interpolation)
-    if (k > 1) this.snapshots.splice(0, k - 1);
-  }
-
   /* ───────────────────────── network handlers ───────────────────────── */
 
   registerListener() {
     Network.addMessageListener('game_start', (m) => this.onGameStart(m));
-    Network.addMessageListener('game_state', (m) => this.receiveGameState(m));
+    Network.addMessageListener('game_state', (m) => this.onSnapshot(m));
     Network.addMessageListener('Goal', (m) => this.handleGoal(m));
     Network.addMessageListener('reset', (m) => this.handleReset(m));
     Network.addMessageListener('match_timer', (m) => this.hud.update(m.remaining));
@@ -221,14 +271,16 @@ class Game extends Phaser.Scene {
     Network.addMessageListener('game_over', (m) => this.onGameOver(m));
   }
 
-  onGameStart({ countdown, config }) {
-    if (config && config.table) {
-      this.table = { ...this.table, ...config.table };
-      if (config.paddleBounds) this.paddleBounds = config.paddleBounds;
-      this.puck.setRadius(this.table.PUCK_R);
-      this.paddle.setRadius(this.table.PADDLE_R);
-      this.paddle2.setRadius(this.table.PADDLE_R);
+  onGameStart({ countdown, epoch, physics }) {
+    if (physics && physics.version !== PHYSICS_VERSION) {
+      console.error(`Physics version mismatch: server ${physics.version}, client ${PHYSICS_VERSION}. Prediction will diverge – deploy matching builds.`);
     }
+    this.sim = new AirHockeyPhysics(physics && physics.cfg);   // exactly the server's parameters
+    this.epoch = epoch;
+    this.pending.length = 0;
+    this.ticksSinceSnap = 0;
+    this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
+    this.prev = this.capture();
     this.phase = 'countdown';
     this.bgMusic.play({ loop: true });
 
@@ -238,22 +290,19 @@ class Game extends Phaser.Scene {
     }
     this.time.delayedCall(countdown, () => {
       this.infoOverlay.show('Go!', 500);
-      this.phase = 'playing';
+      if (this.phase === 'countdown') this.phase = 'playing';
     });
   }
 
-  receiveGameState(snap) {
-    // Track clock offset near its minimum so jitter does not shift the timeline.
-    const sample = Date.now() - snap.t;
-    if (this.clockOffset === null || sample < this.clockOffset) this.clockOffset = sample;
-    else this.clockOffset += (sample - this.clockOffset) * 0.02;
+  onSnapshot(snap) {
+    this.reconcile(snap);
 
-    this.snapshots.push(snap);
-    if (this.snapshots.length > SNAPSHOT_BUFFER) this.snapshots.shift();
-
+    // Effects for hits we did NOT already predict (e.g. an opponent hit we missed)
     if (snap.hits) {
-      // play effects when the interpolated view reaches this moment
-      this.time.delayedCall(INTERP_DELAY_MS, () => snap.hits.forEach((h) => this.playHit(h)));
+      const now = performance.now();
+      for (const h of snap.hits) {
+        if (now - this.lastLocalHit[h.k] > LOCAL_HIT_DEDUPE_MS) this.playHit(h);
+      }
     }
   }
 
@@ -277,19 +326,17 @@ class Game extends Phaser.Scene {
 
   handleReset({ epoch, scores }) {
     this.epoch = epoch;
-    this.snapshots.length = 0;           // nothing from before the reset may be rendered
+    this.sim.reset();
+    this.pending.length = 0;           // inputs from before the reset are void
+    this.ticksSinceSnap = 0;
+    this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
+    this.localTarget = { ...this.start };
+    this.off.puck.x = this.off.puck.y = this.off.opp.x = this.off.opp.y = 0;
+    this.prev = this.capture();
     this.phase = 'playing';
     this.infoOverlay.hide();
     if (scores) this.hud.setScores(scores.you, scores.opp);
-
-    const c = this.toScreen(this.table.W / 2, this.table.H / 2);
-    this.puck.setPosition(c.x, c.y);
     this.tweens.add({ targets: this.puck, alpha: 1, duration: 100, ease: 'Linear' });
-
-    const start = this.paddleStart();
-    this.setLocalPaddle(start.x, start.y);
-    const o = this.toScreen(this.table.W - start.x, this.table.H - start.y);
-    this.paddle2.setPosition(o.x, o.y);
     this.bgMusic.setVolume(0.3);
   }
 
