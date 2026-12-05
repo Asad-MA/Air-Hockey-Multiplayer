@@ -1,22 +1,23 @@
 import { createClient } from 'redis';
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-// Create and configure Redis client
-const client = createClient({
-    username: 'default',
-    password: 'kewM6kZ2drUhN5QAw3GI6wOtFfeaCj2j',
-    socket: {
-        host: 'redis-19697.c330.asia-south1-1.gce.redns.redis-cloud.com',
-        port: 19697
-    }
-});
+dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
 
-client.on('error', (err) => console.log('Redis Client Error', err.message));
+const redisUrl = process.env.REDIS_URL;
 
-// Connect Redis client
+if (!redisUrl) {
+    throw new Error('REDIS_URL is required. Add the Redis connection URL to config/.env.');
+}
+
+const redisClient = createClient({ url: redisUrl });
+
+redisClient.on('error', (err) => console.error('Redis Client Error:', err, redisUrl));
+
 async function connectRedis() {
-    await client.connect();
+    await redisClient.connect();
     console.log('Connected to Redis');
 }
 
-// Export the client and connection function
-export { client, connectRedis };
+export { redisClient, redisClient as client, connectRedis };

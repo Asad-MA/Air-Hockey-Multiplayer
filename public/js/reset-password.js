@@ -12,7 +12,7 @@ jQuery(document).ready(function ($) {
     form.find("input").on("input", function () {
         $(this).next(".error-message").remove();
         $(".genaric-error").remove();
-    });
+    }); 
 
     form.on("submit", async function (event) {
         event.preventDefault();

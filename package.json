@@ -6,7 +6,7 @@
   },
   "type": "module",
   "dependencies": {
-    "bcrypt": "^5.1.1",
+    "bcrypt": "^6.0.0",
     "cloudinary": "^2.7.0",
     "cookie": "^1.0.2",
     "cookie-parser": "^1.4.7",
@@ -26,5 +26,8 @@
   "devDependencies": {
     "concurrently": "^9.1.2",
     "nodemon": "^3.1.9"
+  },
+  "allowScripts": {
+    "bcrypt@6.0.0": true
   }
 }

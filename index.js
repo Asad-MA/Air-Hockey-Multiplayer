@@ -38,7 +38,7 @@ app.use('/social', socialRoutes);
 
 app.use(express.static("public"));
 
-
+//chnanges
 
 app.set('view engine', 'ejs');
 
