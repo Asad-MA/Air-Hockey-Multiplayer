@@ -81,6 +81,13 @@ export default class GameOver extends Phaser.Scene {
     const Points = (G * 20) - (C * 10) + (D * 5)
 
     
+    if (this.result.message) {
+      this.add.text(width / 2, height / 2 - 20, this.result.message, {
+        fontSize: '15px', fontFamily: 'Tomorrow', color: '#ffd166', align: 'center',
+        wordWrap: { width: Math.min(width - 40, 420) },
+      }).setOrigin(0.5, 0.5);
+    }
+
     this.add.text(width / 2, height / 2 + 80, `Points Earned: ${Points}`, {
       fontSize: '18px',
       fontFamily: 'Impact',

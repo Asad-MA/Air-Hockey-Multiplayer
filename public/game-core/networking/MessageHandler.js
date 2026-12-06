@@ -10,7 +10,8 @@ class MessageHandler {
     handle(type, data) {
         if (this.handlers[type]) {
             this.handlers[type](data);
-        } else {
+        } else if (!type.startsWith('__')) {
+            // local events (__*) are optional; only real server messages deserve a warning
             console.warn(`⚠️ No handler for message type: ${type}`);
         }
     }
