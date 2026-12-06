@@ -1,6 +1,13 @@
 import {NotificationManager} from "../modules/notificationManager.js";
 import messages from "../messages.js";
 import { config } from "../config.js";
+import { withRetry } from "../modules/retry.js";
+
+// Readable text for the machine-readable errors the matchmaking queue throws.
+const QUEUE_ERRORS = {
+  INSUFFICIENT_COINS: "You do not have enough coins to join a match. Collect your daily reward or play more games to earn coins.",
+  USER_NOT_FOUND: "We could not find your account. Please log in again.",
+};
 
 jQuery(document).ready(function($) {
   console.log("Lobby Room!!!");
@@ -42,41 +49,51 @@ client.joinOrCreate("LOBBY" , {})
 /*END*/ 
 
 
-play.on("click", () => {
-  // const n1 = notifier.push( 
-  //   messages.joiningOnline.title , 
-  //   messages.joiningOnline.description, 
-  //   { type: 'info', duration: 0 }
-  // );
-  client.joinOrCreate("MATCH_MAKING_QUEUE", { name: "LOBBY ROOM" })
-    .then(room => {
-      console.log("Room Joined Successfully!", room);
-      // notifier.remove(n1);
-      notifier.push(
-        'Matchmaking...',
-        'Searching for opponent...',
-        new Date(),
-        { type: 'loading', duration: 0,  }
-      );
-      
-      HandleRoom(room);
-      ROOM = room;
-    })
-    .catch(e => {
-      // console.error("Error While Joining", e.message);
-      notifier.push(
-        'Error',
-        `${e.message || "Unknown Error While Joining. Maybe you already in a room or server is down."}`,
-        new Date(),
-        { type: 'system', duration: 0 }
-      );
-    });
+let searching = false;          // one search at a time: double clicks must not queue twice
+let searchNotice = null;
+
+play.on("click", async () => {
+  if (searching) return;
+  searching = true;
+  searchNotice = notifier.push(
+    'Matchmaking...',
+    'Searching for opponent...',
+    new Date(),
+    { type: 'loading', duration: 0 }
+  );
+
+  try {
+    // Transient failures (server restarting, flaky network) are retried; real rejections are not.
+    const room = await withRetry(() => client.joinOrCreate("MATCH_MAKING_QUEUE", { name: "LOBBY ROOM" }), { timeoutMs: 8000 });
+    console.log("Room Joined Successfully!", room);
+    ROOM = room;
+    HandleRoom(room);
+    // Handlers are registered: now the server may talk to us (it sends nothing earlier on purpose).
+    room.send("hello", {});
+  } catch (e) {
+    stopSearching();
+    notifier.push(
+      'Error',
+      QUEUE_ERRORS[e.message] || e.message || "Unknown Error While Joining. Maybe you already in a room or server is down.",
+      new Date(),
+      { type: 'system', duration: 0 }
+    );
+  }
 });
+
+function stopSearching() {
+  searching = false;
+  if (searchNotice) { notifier.remove(searchNotice); searchNotice = null; }
+}
 
 
 function HandleRoom(room) {
-  room.onMessage("match_found", async (message) => {
-    console.log("Match Found: ", message);
+  let matched = false;
+
+  room.onMessage("match_found", async (roomId) => {
+    matched = true;
+    console.log("Match Found: ", roomId);
+    stopSearching();
     notifier.push(
       messages.matchFound.title,
       messages.matchFound.description,
@@ -84,51 +101,48 @@ function HandleRoom(room) {
       { type: 'success', duration: 0 }
     );
 
-    
-
-
     room.leave();
 
     setTimeout(() => {
-        // Redirect to game room
-        window.location.href = "/play-live/" + message;
+      // Redirect to game room
+      window.location.href = "/play-live/" + roomId;
     }, 1000);
-
-    
-
-  
-
   });
-  room.onMessage("error", async (message) => {
-    console.log("Error WHile Joining Known: ", message);
+
+  // SRS: display a message when no opponents are available
+  room.onMessage("no_opponents", () => {
+    stopSearching();
     notifier.push(
-      'Error',
-      message,
+      'No opponents available',
+      'Nobody was available to play right now. Please try again in a moment.',
       new Date(),
-      { type: 'error', duration: 0 }
+      { type: 'info', duration: 0 }
     );
-  })
-  room.onError((code, message) => {
-    console.log("oops, error ocurred:");
-    console.log(message);
-    throw new Error("Room Left: " + code);
   });
-  room.onLeave((code) => {
-    console.log("client left the room", code);
-    throw new Error("Room Left: " + code);
+
+  // The same account searched from another tab: this search was replaced.
+  room.onMessage("queue_replaced", () => {
+    stopSearching();
+    notifier.push('Matchmaking', 'You started a new search in another tab.', new Date(), { type: 'info', duration: 0 });
   });
+
+  room.onMessage("queue_status", () => { /* position / waiting info is available here for a richer UI */ });
+  room.onMessage("Player_Data", () => {});
+  room.onMessage("pong", () => {});
+
   room.onMessage("error", (message) => {
-    notifier.push(
-      'Error',
-      message,
-      new Date(),
-      { type: 'error', duration: 0 }
-    );
-    // throw new Error(message);
+    notifier.push('Error', message, new Date(), { type: 'error', duration: 0 });
+  });
+
+  room.onError((code, message) => {
+    console.error("Matchmaking room error:", code, message);
+  });
+
+  room.onLeave((code) => {
+    console.log("left the matchmaking room", code);
+    if (!matched) stopSearching();      // dropped while searching: let the player search again (no uncaught throw)
   });
 }
-
-
 
 
 })

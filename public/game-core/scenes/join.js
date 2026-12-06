@@ -1,5 +1,11 @@
 import Network from '../networking/network.js';
 
+const JOIN_ERROR_TEXT = {
+    NOT_A_PARTICIPANT: 'This match is not yours.',
+    GRACE_EXPIRED: 'You were away for too long and the match was awarded to your opponent.',
+    ROOM_CLOSED: 'This match is already over.',
+};
+
 class PlayerJoinScene extends Phaser.Scene {
     constructor() {
         super('PlayerJoinScene');
@@ -30,12 +36,16 @@ class PlayerJoinScene extends Phaser.Scene {
         this.playerBoxes = [];
         // Join Lobby
         try {
-            const room  = await this.joinGameRoom();
+            const room  = await this.joinGameRoom((attempt) => {
+                if (attempt > 1) joining.setText(`Connecting to match... (attempt ${attempt})`);
+            });
 
             console.log('Game Room: ' , room);
 
             joining.destroy();
             this.registerListeners();
+            // Our handlers are in place: now the server may tell us who is here and where the match is.
+            Network.hello();
             //Network.latencyChecker.start(Network);
 
             // Placeholder for "VS" (hidden initially)
@@ -58,7 +68,9 @@ class PlayerJoinScene extends Phaser.Scene {
 
         } catch (e) {
             console.log('ERROR:', e.message);
-            joining.setText('Error While Joining Room: ' + e.message);
+            joining.setText(JOIN_ERROR_TEXT[e.message] || ('Could not join the match: ' + e.message));
+            // Nothing to retry: send the player back instead of leaving them on a dead screen.
+            this.time.delayedCall(3500, () => { window.location.href = '/'; });
         }
         // Add Player
 
@@ -69,8 +81,8 @@ class PlayerJoinScene extends Phaser.Scene {
         //Add Player Here
     }
 
-    async joinGameRoom() {  
-        this.gameRoom = await Network.joinByID(this.roomID);
+    async joinGameRoom(onAttempt) {
+        this.gameRoom = await Network.joinByID(this.roomID, onAttempt);
         return this.gameRoom;
     }
 
@@ -171,6 +183,20 @@ class PlayerJoinScene extends Phaser.Scene {
             this.time.delayedCall(2000, () => {
                 this.scene.start('Game'); // Transition to game
             });
+        });
+
+        // Re-joined a match that is already running (page refresh / connection loss): rebuild the Game scene.
+        Network.addMessageListener('rejoin', (state) => {
+            this.scene.start('Game', { rejoin: state });
+        });
+
+        // The opponent never showed up: nothing was played, nothing was charged.
+        Network.addMessageListener('match_cancelled', (m) => {
+            Network.markFinished();
+            this.add.text(this.scale.width / 2, this.scale.height - 80, m.message, {
+                fontSize: '18px', fill: '#fff', align: 'center', wordWrap: { width: this.scale.width - 60 },
+            }).setOrigin(0.5);
+            this.time.delayedCall(3500, () => { window.location.href = '/'; });
         });
 
         Network.addMessageListener('__playground_message_types', async (message) => {

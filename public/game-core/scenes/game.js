@@ -47,8 +47,12 @@ class Game extends Phaser.Scene {
     this.logs = { latency: document.querySelector('.latency') };
   }
 
+  /** `{ rejoin }` when we come back to a match that is already running (refresh / connection loss). */
+  init(data) {
+    this.rejoin = (data && data.rejoin) || null;
+  }
+
   preload() {
-    this.room = this.scene.get('PlayerJoinScene').gameRoom;
     this.players = this.scene.get('PlayerJoinScene').players;
   }
 
@@ -130,10 +134,28 @@ class Game extends Phaser.Scene {
     });
     Network.sendMessage('ping', Date.now());
 
-    // Tell the server this client is ready; it starts the countdown once both are loaded.
+    if (this.rejoin) this.applyRejoin(this.rejoin);
+
+    // Tell the server this client is ready: for a fresh match it starts the countdown once both are loaded,
+    // for a re-joined match it lets the server resume as soon as both players are back.
     Network.sendMessage('client_loaded', {});
 
-    this.events.once('shutdown', () => this.pingTimer && this.pingTimer.remove());
+    this.events.once('shutdown', () => {
+      if (this.pingTimer) this.pingTimer.remove();
+      this.stopTickers();
+      if (this.bgMusic) { this.bgMusic.stop(); this.bgMusic.destroy(); }
+    });
+  }
+
+  /** Rebuild the scene from the server's description of the running match. */
+  applyRejoin(r) {
+    this.sim = new AirHockeyPhysics(r.physics && r.physics.cfg);
+    this.epoch = r.epoch;
+    this.prev = this.capture();
+    if (r.scores) this.hud.setScores(r.scores.you, r.scores.opp);
+    if (r.remaining != null) this.hud.update(r.remaining);
+    this.phase = 'paused';   // frozen until the server tells us to go on
+    this.infoOverlay.show('Reconnected. Syncing with your opponent...', 0);
   }
 
   /* ───────────────────────── simulation ───────────────────────── */
@@ -269,12 +291,94 @@ class Game extends Phaser.Scene {
     Network.addMessageListener('match_timer', (m) => this.hud.update(m.remaining));
     Network.addMessageListener('pong', (t) => this.onPong(t));
     Network.addMessageListener('game_over', (m) => this.onGameOver(m));
+
+    // connection handling
+    Network.addMessageListener('game_paused', (m) => this.onPaused(m));
+    Network.addMessageListener('game_resumed', (m) => this.onResumed(m));
+    Network.addMessageListener('rejoin', (m) => this.scene.restart({ rejoin: m }));
+    Network.addMessageListener('match_cancelled', (m) => this.onCancelled(m));
+    Network.addMessageListener('__connection_lost', () => this.onConnectionLost());
+    Network.addMessageListener('__reconnecting', ({ attempt }) => this.onReconnecting(attempt));
+    Network.addMessageListener('__reconnected', () => this.infoOverlay.show('Reconnected. Syncing...', 0));
+    Network.addMessageListener('__reconnect_failed', () => this.onReconnectFailed());
+  }
+
+  /* ───────────────────────── pause / reconnect ───────────────────────── */
+
+  stopTickers() {
+    if (this.pauseTicker) { this.pauseTicker.remove(false); this.pauseTicker = null; }
+    if (this.resumeTicker) { this.resumeTicker.remove(false); this.resumeTicker = null; }
+    if (this.resumeTimer) { this.resumeTimer.remove(false); this.resumeTimer = null; }
+  }
+
+  /** Opponent lost connection: the server froze the match for both of us. */
+  onPaused({ player, graceMs, message }) {
+    if (this.phase === 'over') return;
+    this.stopTickers();
+    this.phase = 'paused';
+    const until = performance.now() + graceMs;
+    const label = () => `${message.split(' - ')[0]}\nWaiting ${Math.max(0, Math.ceil((until - performance.now()) / 1000))}s for them to return...`;
+    this.infoOverlay.show(label(), 0);
+    this.pauseTicker = this.time.addEvent({ delay: 250, loop: true, callback: () => this.infoOverlay.setText(label()) });
+  }
+
+  /** Everybody is back: short countdown, then the match continues exactly where it stopped. */
+  onResumed({ epoch, resumeInMs, phase, scores, remaining }) {
+    if (this.phase === 'over') return;
+    this.stopTickers();
+    this.epoch = epoch;
+    this.pending.length = 0;
+    this.ticksSinceSnap = 0;
+    this.off.puck.x = this.off.puck.y = this.off.opp.x = this.off.opp.y = 0;
+    if (scores) this.hud.setScores(scores.you, scores.opp);
+    if (remaining != null) this.hud.update(remaining);
+    this.phase = 'resuming';          // still frozen; the state snapshot for the new epoch arrives right now
+
+    let left = Math.ceil(resumeInMs / 1000);
+    this.infoOverlay.show(`Match resumes in ${left}`, 0);
+    this.resumeTicker = this.time.addEvent({
+      delay: 1000, loop: true,
+      callback: () => { left = Math.max(1, left - 1); this.infoOverlay.setText(`Match resumes in ${left}`); },
+    });
+    this.resumeTimer = this.time.delayedCall(resumeInMs, () => {
+      this.stopTickers();
+      this.infoOverlay.hide();
+      this.acc = 0;
+      this.phase = phase;             // 'playing' or 'goal', as the server had it
+    });
+  }
+
+  onConnectionLost() {
+    if (this.phase === 'over') return;
+    this.stopTickers();
+    this.phase = 'paused';
+    this.infoOverlay.show('Connection lost.\nReconnecting...', 0);
+  }
+
+  onReconnecting(attempt) {
+    if (this.phase === 'over') return;
+    this.infoOverlay.show(`Connection lost.\nReconnecting... (attempt ${attempt})`, 0);
+  }
+
+  onReconnectFailed() {
+    this.infoOverlay.show('Could not reconnect.\nThe match may have been awarded to your opponent.', 0);
+    this.time.delayedCall(4000, () => { window.location.href = '/'; });
+  }
+
+  onCancelled({ message }) {
+    Network.markFinished();
+    this.stopTickers();
+    this.phase = 'over';
+    this.infoOverlay.show(message, 0);
+    this.time.delayedCall(3500, () => { window.location.href = '/'; });
   }
 
   onGameStart({ countdown, epoch, physics }) {
     if (physics && physics.version !== PHYSICS_VERSION) {
       console.error(`Physics version mismatch: server ${physics.version}, client ${PHYSICS_VERSION}. Prediction will diverge – deploy matching builds.`);
     }
+    this.stopTickers();
+    this.infoOverlay.hide();                                    // a "paused" message may still be up
     this.sim = new AirHockeyPhysics(physics && physics.cfg);   // exactly the server's parameters
     this.epoch = epoch;
     this.pending.length = 0;
@@ -346,12 +450,19 @@ class Game extends Phaser.Scene {
   }
 
   onGameOver(message) {
+    if (this.phase === 'over' && this.gameOverShown) return;   // the server may repeat it for a re-joined client
+    this.gameOverShown = true;
+    Network.markFinished();
+    this.stopTickers();
+    this.infoOverlay.hide();
     this.phase = 'over';
     this.bgMusic.pause();
     if (this.pingTimer) this.pingTimer.remove();
     let result = this.players[0].name == message.winner ? 'win' : 'lose';
     if (message.winner == 'Draw') result = 'draw';
-    this.scene.launch('GameOver', { result, scores: message.scores });
+    this.scene.launch('GameOver', {
+      result: { result, scores: message.scores, reason: message.reason, message: message.message },
+    });
   }
 
   /* ───────────────────────── misc ───────────────────────── */
