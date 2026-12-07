@@ -1,3 +1,5 @@
+import { ensureFxTextures } from '../utils/fx.js';
+
 class Boot extends Phaser.Scene {
     constructor() {
         super({
@@ -145,6 +147,7 @@ class Boot extends Phaser.Scene {
 
         this.load.on('complete', () => {
             console.log('Assets loaded!');
+            ensureFxTextures(this);      // generated coin / spark / ring textures, shared by every scene
 
             this.scene.start('PlayerJoinScene');
             // this.scale.resize(800, 1200);
