@@ -1,35 +1,31 @@
+import { COLORS } from '../utils/fx.js';
+
+const FONT = 'Tomorrow, Roboto, sans-serif';
+const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
+
+/** Match clock on the left of the table; turns red and pulses in the last 30 seconds. */
 export default class TimerManager {
   constructor(scene) {
     this.scene = scene;
-    this.timeLeft = 600 // seconds
+    this.timeLeft = 600; // seconds
     this.isRunning = true;
-    console.log(this.scene)
+    this.warning = false;
     this.createHUD();
   }
 
   createHUD() {
-    const { width , height } = this.scene.scale;
-
-    const bg = this.scene.add.rectangle(0, 0, 80, 30, 0x000000, 0.5).setOrigin(0.5);
+    const { height } = this.scene.scale;
+    const f = this.scene.gameFrame;
 
     this.timerText = this.scene.add.text(0, 0, this.formatTime(this.timeLeft), {
-      fontFamily: 'Impact',
-      fontSize: '30px',
-      color: '#615d8c',
-      align: 'center',
-      fontWeight: 'bold',
-    }).setOrigin(0.5);
+      fontFamily: FONT, fontStyle: '800', fontSize: '30px', color: '#e6f7ff', align: 'center',
+    }).setOrigin(0.5).setShadow(0, 0, css(COLORS.cyan), 12, true, true);
 
-     
-
-    this.container = this.scene.add.container(this.scene.gameFrame.frameX + 40, height / 2, [this.timerText]);
-    this.container.setScrollFactor(0);
-    this.container.setDepth(2);
-    this.container.setRotation(Phaser.Math.DegToRad(-90))
+    this.container = this.scene.add.container(f.frameX + 40, height / 2, [this.timerText]);
+    this.container.setScrollFactor(0).setDepth(2).setRotation(Phaser.Math.DegToRad(-90));
   }
 
-
-
+  /** `delta` is the remaining time in ms, as sent by the server. */
   update(delta) {
     if (!this.isRunning) return;
 
@@ -39,8 +35,17 @@ export default class TimerManager {
       this.isRunning = false;
       this.onTimeUp();
     }
-
     this.timerText.setText(this.formatTime(this.timeLeft));
+    this.setWarning(this.timeLeft > 0 && this.timeLeft <= 30);
+  }
+
+  setWarning(on) {
+    if (on === this.warning) return;
+    this.warning = on;
+    const color = on ? COLORS.red : COLORS.cyan;
+    this.timerText.setColor(on ? '#ff8a96' : '#e6f7ff').setShadow(0, 0, css(color), 14, true, true);
+    if (this.pulse) { this.pulse.remove(); this.pulse = null; this.timerText.setScale(1); }
+    if (on) this.pulse = this.scene.tweens.add({ targets: this.timerText, scale: 1.18, duration: 420, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
   }
 
   formatTime(seconds) {
@@ -50,8 +55,7 @@ export default class TimerManager {
   }
 
   onTimeUp() {
-    this.scene.physics.pause();
-    this.timerText.setText("00:00");
+    this.timerText.setText('0:00');
   }
 
   reset(timeInSeconds = 60) {
@@ -60,11 +64,7 @@ export default class TimerManager {
     this.timerText.setText(this.formatTime(this.timeLeft));
   }
 
-  pause() {
-    this.isRunning = false;
-  }
+  pause() { this.isRunning = false; }
 
-  resume() {
-    this.isRunning = true;
-  }
+  resume() { this.isRunning = true; }
 }
