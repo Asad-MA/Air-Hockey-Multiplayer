@@ -4,6 +4,9 @@ import Paddle from '../components/paddle.js';
 import Puck from '../components/puck.js';
 import { GameInfoOverlay } from '../utils/overlayInfo.js';
 import HUD from '../components/hud.js';
+import FrameSparks from '../components/frameSparks.js';
+import PuckFx from '../components/puckFx.js';
+import { ensureFxTextures } from '../utils/fx.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 
 /**
@@ -84,20 +87,16 @@ class Game extends Phaser.Scene {
     this.infoOverlay = new GameInfoOverlay(this);
     this.hud = new HUD(this);
 
-    if (!this.anims.exists('impactAnim')) {
-      this.anims.create({
-        key: 'impactAnim',
-        frames: this.anims.generateFrameNumbers('impactEffect', { start: 2, end: 5 }),
-        frameRate: 15,
-        repeat: 0
-      });
-    }
-
     // ---- sprites (positions come from the simulation) ----
     this.puck = new Puck(this, 0, 0, 'puck', TABLE.PUCK_R);
     this.paddle = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R, interactive: true });
     this.paddle2 = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R });
     this.renderFrame(0);
+
+    // particle effects: puck (like the paddle glow) and electric sparks on the table frame
+    ensureFxTextures(this);
+    this.puckFx = new PuckFx(this, this.puck);
+    this.frameSparks = new FrameSparks(this);
 
     this.renderPlayer(this.players[0], 5, 50);
     this.renderPlayer(this.players[1], this.scale.width - 50, 50);
@@ -142,6 +141,8 @@ class Game extends Phaser.Scene {
 
     this.events.once('shutdown', () => {
       if (this.pingTimer) this.pingTimer.remove();
+      if (this.puckFx) this.puckFx.destroy();
+      if (this.frameSparks) this.frameSparks.destroy();
       this.stopTickers();
       if (this.bgMusic) { this.bgMusic.stop(); this.bgMusic.destroy(); }
     });
@@ -246,6 +247,11 @@ class Game extends Phaser.Scene {
       }
     }
     this.renderFrame(dt);
+    if (this.frameSparks) this.frameSparks.update(delta);
+    if (this.puckFx) {
+      const p = this.sim.puck;
+      this.puckFx.setSpeed(this.phase === 'playing' ? Math.sqrt(p.vx * p.vx + p.vy * p.vy) : 0);
+    }
   }
 
   renderFrame(dt) {
@@ -410,12 +416,12 @@ class Game extends Phaser.Scene {
     }
   }
 
+  /** k: 'p' puck vs paddle, 'w' puck vs wall / post. x,y in table units, s = impact speed. */
   playHit({ k, x, y, s }) {
     this.puckhit.play({ volume: clamp(s / 600, 0.15, 1) });
     const p = this.toScreen(x, y);
-    const impact = this.add.sprite(p.x, p.y, 'impactEffect').setScale(k === 'p' ? 0.06 : 0.04).setDepth(2);
-    impact.play('impactAnim');
-    impact.on('animationcomplete', () => impact.destroy());
+    this.puckFx.hit(k, p, s);                 // particle burst + shockwave, like the paddle glow
+    if (k === 'w') this.frameSparks.hit(x, y, s);   // electricity jumps along the wall that was hit
   }
 
   handleGoal({ scorer, scores }) {
@@ -426,6 +432,8 @@ class Game extends Phaser.Scene {
     this.infoOverlay.show(scorer === 'you' ? 'Goal!' : 'Goal', 2000);
     this.cameras.main.shake(500, 0.005);
     this.tweens.add({ targets: this.puck, alpha: 0, duration: 100, ease: 'Linear' });
+    this.puckFx.setActive(false);
+    this.frameSparks.goal(scorer === 'you');   // the player's goals go into the top goal
   }
 
   handleReset({ epoch, scores }) {
@@ -441,6 +449,7 @@ class Game extends Phaser.Scene {
     this.infoOverlay.hide();
     if (scores) this.hud.setScores(scores.you, scores.opp);
     this.tweens.add({ targets: this.puck, alpha: 1, duration: 100, ease: 'Linear' });
+    this.puckFx.setActive(true);
     this.bgMusic.setVolume(0.3);
   }
 
@@ -458,10 +467,17 @@ class Game extends Phaser.Scene {
     this.phase = 'over';
     this.bgMusic.pause();
     if (this.pingTimer) this.pingTimer.remove();
-    let result = this.players[0].name == message.winner ? 'win' : 'lose';
-    if (message.winner == 'Draw') result = 'draw';
+    // Side-keyed winner (names are not unique); fall back to the name for an older server.
+    const mySide = this.players[0] && this.players[0].isHost ? 'host' : 'guest';
+    let result;
+    if (message.winnerSide !== undefined) result = message.winnerSide === null ? 'draw' : (message.winnerSide === mySide ? 'win' : 'lose');
+    else result = message.winner == 'Draw' ? 'draw' : (this.players[0].name == message.winner ? 'win' : 'lose');
+    if (this.puckFx) this.puckFx.setActive(false);
     this.scene.launch('GameOver', {
-      result: { result, scores: message.scores, reason: message.reason, message: message.message },
+      result: {
+        result, scores: message.scores, goals: message.goals, reason: message.reason, message: message.message,
+        entryFee: message.entryFee, reward: message.reward,
+      },
     });
   }
 
