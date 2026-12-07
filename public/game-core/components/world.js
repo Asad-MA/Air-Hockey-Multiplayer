@@ -77,17 +77,17 @@ class GameWorld {
         this.frameParts = [];
         this.goals = [];
 
-        const topLeft = this.createFrameSprite(this.frameX, this.frameY, 'top-left');
-        topLeft.setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(0, 0);
+        const topLeft = this.createFrameSprite(this.frameX, this.frameY, 'bottom-left');   // art is cyan-bottom / magenta-top once flipped:
+        topLeft.setFlipY(true).setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(0, 0);
 
-        const bottomLeft = this.createFrameSprite(this.frameX, (this.frameHeight / 2) + this.frameY, 'bottom-left');
-        bottomLeft.setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(0, 0);
+        const bottomLeft = this.createFrameSprite(this.frameX, (this.frameHeight / 2) + this.frameY, 'top-left');
+        bottomLeft.setFlipY(true).setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(0, 0);
 
-        const topRight = this.createFrameSprite(this.frameX + this.frameWidth, this.frameY, 'top-right');
-        topRight.setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(1, 0);
+        const topRight = this.createFrameSprite(this.frameX + this.frameWidth, this.frameY, 'bottom-right');
+        topRight.setFlipY(true).setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(1, 0);
 
-        const bottomRight = this.createFrameSprite(this.frameX + this.frameWidth / 2, (this.frameHeight / 2) + this.frameY, 'bottom-right');
-        bottomRight.setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(-0, 0);
+        const bottomRight = this.createFrameSprite(this.frameX + this.frameWidth / 2, (this.frameHeight / 2) + this.frameY, 'top-right');
+        bottomRight.setFlipY(true).setDisplaySize(this.frameWidth / 2, this.frameHeight / 2).setOrigin(-0, 0);
 
         // this.scene.add.rectangle(10, 400 , 20, 20)
         const topLeftWall = this.scene.add.rectangle(this.frameX, this.frameY, 20, this.frameHeight / 2).setOrigin(0, 0);
@@ -111,9 +111,9 @@ class GameWorld {
         this.frameParts.push(topLeftWall, bottomLeftWall, topRightWall, bottomRightWall, upLeftWall, upRightWall, downLeftWall, downRightWall);
 
         // Create goals
-        const goalTop = this.createFrameSprite(this.frameX + this.frameWidth / 2, this.frameY + 20, 'goal-top');
+        const goalTop = this.createFrameSprite(this.frameX + this.frameWidth / 2, this.frameY + 20, 'goal-bottom');   // opponent's goal: magenta
         goalTop.setDisplaySize(this.frameWidth / 2.7, 50)//.setOrigin(0.5, 0);
-        const goalBottom = this.createFrameSprite(this.frameX + this.frameWidth / 2, this.frameY + this.frameHeight - 20, 'goal-bottom');
+        const goalBottom = this.createFrameSprite(this.frameX + this.frameWidth / 2, this.frameY + this.frameHeight - 20, 'goal-top');   // my goal: cyan
         goalBottom.setDisplaySize(this.frameWidth / 2.7, 50)//.setOrigin(0.5, 0);
 
         this.physicsManager.addGameObject(goalTop).body.setImmovable(true).setSize(this.frameWidth + 50, 50);
@@ -139,8 +139,8 @@ class GameWorld {
             x: this.frameX + this.frameWidth / 2,
             y: this.frameY,
             lineStyle: {
-                width: 1,
-                color: 0x6ecefd,
+                width: 1.5,
+                color: 0xff3df0,
                 alpha: 1
             },
         })
@@ -149,8 +149,8 @@ class GameWorld {
             x: this.frameX + this.frameWidth / 2,
             y: this.frameY + this.frameHeight,
             lineStyle: {
-                width: 1,
-                color: 0xce37ff,
+                width: 1.5,
+                color: 0x2fd9ff,
                 alpha: 1
             },
         })

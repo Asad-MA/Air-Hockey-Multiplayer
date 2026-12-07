@@ -101,11 +101,7 @@ class Boot extends Phaser.Scene {
         this.load.image("vs", "textures/vs.png");
         this.load.image("trail", "textures/particle.png");
 
-        // Loading SFX
-        this.load.audio("glitch" , "sfx/glitch-c.wav");
-        this.load.audio("bg-music" , "sfx/bg-music.mp3");
-        this.load.audio("neon" , "sfx/neon-gaming.mp3");
-        this.load.audio("hit" , "sfx/puck-hit.mp3");
+        // Audio is synthesised in code (audio/neonAudio.js): nothing to download.
 
         // Loading Sprites
         this.load.spritesheet("impactEffect", "textures/hit-sprite.png", { frameWidth: 1120, frameHeight: 1125 });
@@ -161,7 +157,7 @@ class Boot extends Phaser.Scene {
 
     drawProgressBox() {
         this.progressBox.clear();
-        this.progressBox.fillStyle(0x6e6f9d, 1);
+        this.progressBox.fillStyle(0x2a1a5e, 1);
         this.progressBox.fillRect(
             10,
             this.scale.height - 100 * this.scaleFactor,
@@ -174,7 +170,7 @@ class Boot extends Phaser.Scene {
         const barWidth = (this.scale.width - 20) * progress;
 
         this.progressBar.clear();
-        this.progressBar.fillStyle(0xe044cb, 1);
+        this.progressBar.fillStyle(0x2fd9ff, 1);
         this.progressBar.fillRect(
             10,
             this.scale.height - 100 * this.scaleFactor,

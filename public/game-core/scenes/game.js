@@ -6,7 +6,12 @@ import { GameInfoOverlay } from '../utils/overlayInfo.js';
 import HUD from '../components/hud.js';
 import FrameSparks from '../components/frameSparks.js';
 import PuckFx from '../components/puckFx.js';
-import { ensureFxTextures } from '../utils/fx.js';
+import ElectricAura from '../components/electricAura.js';
+import PaddleFx from '../components/paddleFx.js';
+import SoundToggle from '../components/soundToggle.js';
+import AmbientField from '../components/ambientField.js';
+import { getAudio } from '../audio/neonAudio.js';
+import { ensureFxTextures, COLORS } from '../utils/fx.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 
 /**
@@ -39,6 +44,7 @@ const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction i
 // false: draw it from the simulation like everything else (never overlaps the puck, +<=1 frame latency).
 const DRAW_PADDLE_AT_POINTER = false;
 const LOCAL_HIT_DEDUPE_MS = 120;
+const REDUCED = (() => { try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } })();
 const PING_INTERVAL_MS = 2000;
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -79,40 +85,35 @@ class Game extends Phaser.Scene {
     this.prev = this.capture();
 
     this.add.image(0, 0, 'background').setOrigin(0).setDisplaySize(this.scale.width, this.scale.height).setDepth(-1);
-    this.goalSfx = this.sound.add('glitch', { volume: 0.8 });
-    this.bgMusic = this.sound.add('bg-music', { volume: 0.3 });
-    this.puckhit = this.sound.add('hit', { volume: 1 });
+    ensureFxTextures(this);
+    this.audio = getAudio(this);
+    this.audio.setScene('match');                // adaptive score; reacts to the situation fed from update()
+    this.scoresNow = { you: 0, opp: 0 };
+    this.remainingMs = null;
 
     this.gameFrame = new GameWorld(this);
     this.infoOverlay = new GameInfoOverlay(this);
     this.hud = new HUD(this);
 
     // ---- sprites (positions come from the simulation) ----
-    this.puck = new Puck(this, 0, 0, 'puck', TABLE.PUCK_R);
-    this.paddle = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R, interactive: true });
-    this.paddle2 = new Paddle(this, 0, 0, 'paddle1', { radius: TABLE.PADDLE_R });
+    this.puck = new Puck(this, 0, 0, 'neon-puck', TABLE.PUCK_R);
+    this.paddle = new Paddle(this, 0, 0, 'neon-paddle-me', { radius: TABLE.PADDLE_R, interactive: true });
+    this.paddle2 = new Paddle(this, 0, 0, 'neon-paddle-opp', { radius: TABLE.PADDLE_R });
     this.renderFrame(0);
 
-    // particle effects: puck (like the paddle glow) and electric sparks on the table frame
-    ensureFxTextures(this);
-    this.puckFx = new PuckFx(this, this.puck);
+    // electric particle theme: arcs + glow on the puck and both paddles, sparks on the table frame
+    this.ambient = new AmbientField(this);
+    this.aura = new ElectricAura(this, { depth: 2 });
+    this.puckFx = new PuckFx(this, this.puck, this.aura);
+    this.paddleFx = {
+      me: new PaddleFx(this, this.paddle, { color: COLORS.cyan, aura: this.aura }),
+      opp: new PaddleFx(this, this.paddle2, { color: COLORS.magenta, aura: this.aura }),
+    };
     this.frameSparks = new FrameSparks(this);
+    this.soundToggle = new SoundToggle(this);
 
-    this.renderPlayer(this.players[0], 5, 50);
-    this.renderPlayer(this.players[1], this.scale.width - 50, 50);
-
-    // paddle glow
-    const paddleCircle = new Phaser.Geom.Circle(0, 0, this.paddle.displayWidth / 2);
-    const emitter = this.add.particles(0, 0, 'trail', {
-      speed: 30,
-      lifespan: 1000,
-      frequency: 10,
-      scale: { start: 0.2, end: 0 },
-      blendMode: 'ADD',
-      emitZone: { type: 'edge', source: paddleCircle, quantity: 100, seamless: false }
-    });
-    emitter.startFollow(this.paddle);
-    emitter.setDepth(0);
+    this.renderPlayer(this.players[0], 62, 26, true);
+    this.renderPlayer(this.players[1], this.scale.width - 12, 26, false);
 
     // pointer only sets the target; the fixed tick turns it into motion
     this.input.on('drag', (pointer) => {
@@ -142,10 +143,18 @@ class Game extends Phaser.Scene {
     this.events.once('shutdown', () => {
       if (this.pingTimer) this.pingTimer.remove();
       if (this.puckFx) this.puckFx.destroy();
+      if (this.paddleFx) { this.paddleFx.me.destroy(); this.paddleFx.opp.destroy(); }
+      if (this.aura) this.aura.destroy();
+      if (this.ambient) this.ambient.destroy();
       if (this.frameSparks) this.frameSparks.destroy();
+      if (this.soundToggle) this.soundToggle.destroy();
       this.stopTickers();
-      if (this.bgMusic) { this.bgMusic.stop(); this.bgMusic.destroy(); }
     });
+  }
+
+  setScores(you, opp) {
+    this.scoresNow = { you, opp };
+    this.hud.setScores(you, opp);
   }
 
   /** Rebuild the scene from the server's description of the running match. */
@@ -153,8 +162,8 @@ class Game extends Phaser.Scene {
     this.sim = new AirHockeyPhysics(r.physics && r.physics.cfg);
     this.epoch = r.epoch;
     this.prev = this.capture();
-    if (r.scores) this.hud.setScores(r.scores.you, r.scores.opp);
-    if (r.remaining != null) this.hud.update(r.remaining);
+    if (r.scores) this.setScores(r.scores.you, r.scores.opp);
+    if (r.remaining != null) { this.remainingMs = r.remaining; this.hud.update(r.remaining); }
     this.phase = 'paused';   // frozen until the server tells us to go on
     this.infoOverlay.show('Reconnected. Syncing with your opponent...', 0);
   }
@@ -248,9 +257,17 @@ class Game extends Phaser.Scene {
     }
     this.renderFrame(dt);
     if (this.frameSparks) this.frameSparks.update(delta);
-    if (this.puckFx) {
-      const p = this.sim.puck;
-      this.puckFx.setSpeed(this.phase === 'playing' ? Math.sqrt(p.vx * p.vx + p.vy * p.vy) : 0);
+    const p = this.sim.puck;
+    const speed = this.phase === 'playing' ? Math.sqrt(p.vx * p.vx + p.vy * p.vy) : 0;
+    if (this.puckFx) { this.puckFx.setSpeed(speed); this.puckFx.update(delta); }
+    if (this.paddleFx) { this.paddleFx.me.update(delta); this.paddleFx.opp.update(delta); }
+    if (this.aura) this.aura.update(delta);
+    // the soundtrack follows the situation: puck speed, score, time left
+    if (this.phase === 'playing' || this.phase === 'goal') {
+      this.audio.setSituation({
+        speed, myScore: this.scoresNow.you, oppScore: this.scoresNow.opp,
+        remaining: this.remainingMs == null ? null : this.remainingMs / 1000,
+      });
     }
   }
 
@@ -294,7 +311,7 @@ class Game extends Phaser.Scene {
     Network.addMessageListener('game_state', (m) => this.onSnapshot(m));
     Network.addMessageListener('Goal', (m) => this.handleGoal(m));
     Network.addMessageListener('reset', (m) => this.handleReset(m));
-    Network.addMessageListener('match_timer', (m) => this.hud.update(m.remaining));
+    Network.addMessageListener('match_timer', (m) => { this.remainingMs = m.remaining; this.hud.update(m.remaining); });
     Network.addMessageListener('pong', (t) => this.onPong(t));
     Network.addMessageListener('game_over', (m) => this.onGameOver(m));
 
@@ -322,6 +339,7 @@ class Game extends Phaser.Scene {
     if (this.phase === 'over') return;
     this.stopTickers();
     this.phase = 'paused';
+    this.audio.setPaused(true);
     const until = performance.now() + graceMs;
     const label = () => `${message.split(' - ')[0]}\nWaiting ${Math.max(0, Math.ceil((until - performance.now()) / 1000))}s for them to return...`;
     this.infoOverlay.show(label(), 0);
@@ -336,8 +354,9 @@ class Game extends Phaser.Scene {
     this.pending.length = 0;
     this.ticksSinceSnap = 0;
     this.off.puck.x = this.off.puck.y = this.off.opp.x = this.off.opp.y = 0;
-    if (scores) this.hud.setScores(scores.you, scores.opp);
-    if (remaining != null) this.hud.update(remaining);
+    if (scores) this.setScores(scores.you, scores.opp);
+    if (remaining != null) { this.remainingMs = remaining; this.hud.update(remaining); }
+    this.audio.setPaused(false);
     this.phase = 'resuming';          // still frozen; the state snapshot for the new epoch arrives right now
 
     let left = Math.ceil(resumeInMs / 1000);
@@ -358,6 +377,7 @@ class Game extends Phaser.Scene {
     if (this.phase === 'over') return;
     this.stopTickers();
     this.phase = 'paused';
+    this.audio.setPaused(true);
     this.infoOverlay.show('Connection lost.\nReconnecting...', 0);
   }
 
@@ -392,14 +412,17 @@ class Game extends Phaser.Scene {
     this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
     this.prev = this.capture();
     this.phase = 'countdown';
-    this.bgMusic.play({ loop: true });
+    this.audio.setScene('match');
+    this.audio.setIntensity(0.22);
+    this.audio.riser(countdown / 1000);
 
     const steps = Math.round(countdown / 1000);
     for (let i = 0; i < steps; i++) {
-      this.time.delayedCall(i * 1000, () => this.infoOverlay.show(String(steps - i), 900));
+      this.time.delayedCall(i * 1000, () => { this.infoOverlay.show(String(steps - i), 900); this.audio.countdownTick(i === steps - 1); });
     }
     this.time.delayedCall(countdown, () => {
       this.infoOverlay.show('Go!', 500);
+      this.audio.countdownGo();
       if (this.phase === 'countdown') this.phase = 'playing';
     });
   }
@@ -418,17 +441,31 @@ class Game extends Phaser.Scene {
 
   /** k: 'p' puck vs paddle, 'w' puck vs wall / post. x,y in table units, s = impact speed. */
   playHit({ k, x, y, s }) {
-    this.puckhit.play({ volume: clamp(s / 600, 0.15, 1) });
     const p = this.toScreen(x, y);
-    this.puckFx.hit(k, p, s);                 // particle burst + shockwave, like the paddle glow
-    if (k === 'w') this.frameSparks.hit(x, y, s);   // electricity jumps along the wall that was hit
+    const pan = clamp(((x / TABLE.W) * 2 - 1) * 0.75, -0.75, 0.75);
+    const power = clamp(s / 700, 0.15, 1);
+    if (k === 'p') {
+      // which paddle did we hit? colour + pulse follow it (me = cyan, opponent = magenta)
+      const cur = this.shown || this.capture();
+      const dMe = (cur.me.x - x) ** 2 + (cur.me.y - y) ** 2;
+      const dOpp = (cur.opp.x - x) ** 2 + (cur.opp.y - y) ** 2;
+      const mine = dMe <= dOpp;
+      this.paddleFx[mine ? 'me' : 'opp'].pulse(power);
+      this.puckFx.hit('p', p, s, mine ? COLORS.cyan : COLORS.magenta);
+      this.audio.hitPaddle(s, { pan });
+      if (power > 0.8 && !REDUCED) this.cameras.main.shake(90, 0.0025);
+    } else {
+      const color = y < TABLE.H / 2 ? COLORS.magenta : COLORS.cyan;   // the side's colour: opponent top, me bottom
+      this.puckFx.hit('w', p, s, color);
+      this.frameSparks.hit(x, y, s);          // electricity jumps along the wall that was hit
+      this.audio.hitWall(s, { pan });
+    }
   }
 
   handleGoal({ scorer, scores }) {
     this.phase = 'goal';
-    this.bgMusic.setVolume(0.1);
-    this.goalSfx.play();
-    this.hud.setScores(scores.you, scores.opp);
+    this.audio.goal(scorer === 'you');
+    this.setScores(scores.you, scores.opp);
     this.infoOverlay.show(scorer === 'you' ? 'Goal!' : 'Goal', 2000);
     this.cameras.main.shake(500, 0.005);
     this.tweens.add({ targets: this.puck, alpha: 0, duration: 100, ease: 'Linear' });
@@ -447,10 +484,9 @@ class Game extends Phaser.Scene {
     this.prev = this.capture();
     this.phase = 'playing';
     this.infoOverlay.hide();
-    if (scores) this.hud.setScores(scores.you, scores.opp);
+    if (scores) this.setScores(scores.you, scores.opp);
     this.tweens.add({ targets: this.puck, alpha: 1, duration: 100, ease: 'Linear' });
     this.puckFx.setActive(true);
-    this.bgMusic.setVolume(0.3);
   }
 
   onPong(sentAt) {
@@ -465,7 +501,6 @@ class Game extends Phaser.Scene {
     this.stopTickers();
     this.infoOverlay.hide();
     this.phase = 'over';
-    this.bgMusic.pause();
     if (this.pingTimer) this.pingTimer.remove();
     // Side-keyed winner (names are not unique); fall back to the name for an older server.
     const mySide = this.players[0] && this.players[0].isHost ? 'host' : 'guest';
@@ -473,6 +508,8 @@ class Game extends Phaser.Scene {
     if (message.winnerSide !== undefined) result = message.winnerSide === null ? 'draw' : (message.winnerSide === mySide ? 'win' : 'lose');
     else result = message.winner == 'Draw' ? 'draw' : (this.players[0].name == message.winner ? 'win' : 'lose');
     if (this.puckFx) this.puckFx.setActive(false);
+    this.audio.setPaused(false);
+    this.audio.setScene(result === 'win' ? 'victory' : result === 'lose' ? 'defeat' : 'lobby');
     this.scene.launch('GameOver', {
       result: {
         result, scores: message.scores, goals: message.goals, reason: message.reason, message: message.message,
@@ -483,8 +520,13 @@ class Game extends Phaser.Scene {
 
   /* ───────────────────────── misc ───────────────────────── */
 
-  renderPlayer(player, x, y) {
-    this.add.text(x, y, player.name, { fontSize: '16px', fill: '#fff' });
+  /** Name tag: my name is cyan on the left, the opponent's magenta on the right (same colours as their paddles). */
+  renderPlayer(player, x, y, mine = true) {
+    const color = mine ? COLORS.cyan : COLORS.magenta;
+    const hex = `#${color.toString(16).padStart(6, '0')}`;
+    this.add.text(x, y, String(player.name || '').toUpperCase(), {
+      fontFamily: 'Tomorrow, Roboto, sans-serif', fontStyle: '700', fontSize: '14px', color: hex, letterSpacing: 2,
+    }).setOrigin(mine ? 0 : 1, 0.5).setDepth(5).setShadow(0, 0, hex, 10, true, true);
   }
 
   resize() { }

@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  midiToHz, layerLevels, moodFor, computeIntensity, smoothTo, isDanger, PROGRESSIONS, LEAD_MOTIFS, SCENES,
+} from '../public/game-core/audio/musicTheory.js';
+
+test('midiToHz: A4 = 440, octave doubles', () => {
+  assert.equal(midiToHz(69), 440);
+  assert.ok(Math.abs(midiToHz(81) - 880) < 1e-9);
+});
+
+test('layers stack up with intensity and never exceed 0..1', () => {
+  const calm = layerLevels(0.05);
+  const hot = layerLevels(1);
+  assert.equal(calm.pad, 1);
+  assert.equal(calm.kick, 0);
+  assert.equal(calm.drive, 0);
+  for (const k of Object.keys(hot)) assert.equal(hot[k], 1);
+  let prev = layerLevels(0);
+  for (let i = 0.05; i <= 1; i += 0.05) {
+    const cur = layerLevels(i);
+    for (const k of Object.keys(cur)) {
+      assert.ok(cur[k] >= prev[k] - 1e-12, `${k} must not drop as intensity rises`);
+      assert.ok(cur[k] >= 0 && cur[k] <= 1);
+    }
+    prev = cur;
+  }
+});
+
+test('mood follows the score difference', () => {
+  assert.equal(moodFor(0), 'neutral');
+  assert.equal(moodFor(1), 'neutral');
+  assert.equal(moodFor(2), 'winning');
+  assert.equal(moodFor(-2), 'losing');
+  assert.equal(moodFor(-1), 'neutral');
+});
+
+test('intensity rises with action, a tight game, match point and the last seconds', () => {
+  const idle = computeIntensity({ speed: 0 });
+  const fast = computeIntensity({ speed: 900 });
+  assert.ok(fast > idle);
+  const tight = computeIntensity({ speed: 300, myScore: 3, oppScore: 3 });
+  const early = computeIntensity({ speed: 300, myScore: 0, oppScore: 0 });
+  assert.ok(tight > early);
+  const matchPoint = computeIntensity({ speed: 300, myScore: 6, oppScore: 2, scoreLimit: 7 });
+  assert.ok(matchPoint > early);
+  const closing = computeIntensity({ speed: 300, remaining: 5 });
+  const roomy = computeIntensity({ speed: 300, remaining: 200 });
+  assert.ok(closing > roomy);
+  assert.ok(computeIntensity({ speed: 1e9, myScore: 6, oppScore: 6, remaining: 1 }) <= 1);
+});
+
+test('danger: match point or final 15 seconds only', () => {
+  assert.equal(isDanger({ myScore: 1, oppScore: 1, remaining: 100 }), false);
+  assert.equal(isDanger({ myScore: 6, oppScore: 1, remaining: 100, scoreLimit: 7 }), true);
+  assert.equal(isDanger({ myScore: 0, oppScore: 0, remaining: 12 }), true);
+  assert.equal(isDanger({ myScore: 0, oppScore: 0, remaining: null }), false);
+  assert.equal(isDanger({ myScore: 9, oppScore: 0, remaining: 100 }), false, 'timed matches have no match point');
+});
+
+test('smoothTo converges and is frame-rate independent', () => {
+  let a = 0;
+  for (let i = 0; i < 600; i++) a = smoothTo(a, 1, 1 / 60, 0.5);
+  assert.ok(a > 0.999);
+  let slow = 0; for (let i = 0; i < 30; i++) slow = smoothTo(slow, 1, 1 / 30, 0.5);
+  let fastv = 0; for (let i = 0; i < 60; i++) fastv = smoothTo(fastv, 1, 1 / 60, 0.5);
+  assert.ok(Math.abs(slow - fastv) < 1e-9);
+});
+
+test('every mood has a 4-chord loop and a lead motif per bar, inside the bar', () => {
+  for (const mood of Object.keys(PROGRESSIONS)) {
+    assert.equal(PROGRESSIONS[mood].length, 4);
+    assert.equal(LEAD_MOTIFS[mood].length, 4);
+    for (const bar of LEAD_MOTIFS[mood]) for (const [step, note, len] of bar) {
+      assert.ok(step >= 0 && step + len <= 16, 'note must end inside the bar');
+      assert.ok(note > 40 && note < 100);
+    }
+  }
+  for (const s of Object.values(SCENES)) assert.ok(PROGRESSIONS[s.mood] && s.bpm > 40);
+});

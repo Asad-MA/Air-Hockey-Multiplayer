@@ -2,8 +2,8 @@ import { TABLE, MOUTH_L, MOUTH_R } from '../physics/airHockeyPhysics.js';
 import { lightningPath, nearestWall } from '../utils/fxMath.js';
 import { COLORS, drawBolt, ensureFxTextures, fxScale, reducedMotion } from '../utils/fx.js';
 
-const TOP_COLOR = 0x6ecefd;      // same colours as the half-circle markings of the table
-const BOTTOM_COLOR = 0xce37ff;
+const TOP_COLOR = COLORS.magenta;     // the opponent's half
+const BOTTOM_COLOR = COLORS.cyan;     // my half
 const FLICKER_MS = 45;           // a bolt re-rolls its zig-zag this often -> real electric flicker
 
 const lerp = (a, b, t) => a + (b - a) * t;

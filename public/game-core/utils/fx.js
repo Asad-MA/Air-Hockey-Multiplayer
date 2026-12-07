@@ -1,4 +1,6 @@
 import { quadBezier } from './fxMath.js';
+import { canvasTexture, ensureNeonTextures } from './neonTextures.js';
+import { getAudio } from '../audio/neonAudio.js';
 
 /**
  * Shared visual-effect toolkit (textures, sound, coin flight, bolts).
@@ -11,7 +13,9 @@ export const COLORS = Object.freeze({
   cyan: 0x2fd9ff,
   magenta: 0xff3df0,
   violet: 0x9d47e0,
-  gold: 0xffc83d,
+  electric: 0xbff6ff,      // white-hot electric blue
+  lime: 0x7dff9a,
+  gold: 0xffc83d,          // coins / prize pool only – never on the table
   goldLight: 0xfff1a8,
   white: 0xffffff,
   red: 0xff4d5e,
@@ -33,16 +37,9 @@ export function fxScale() {
   return /Mobi|Android|iPhone/i.test(navigator.userAgent) ? 0.7 : 1;
 }
 
-const canvasTexture = (scene, key, w, h, draw) => {
-  if (scene.textures.exists(key)) return scene.textures.get(key);
-  const tex = scene.textures.createCanvas(key, w, h);
-  draw(tex.context, w, h, tex);
-  tex.refresh();
-  return tex;
-};
-
 /** Creates every generated texture/animation once (safe to call from any scene). */
 export function ensureFxTextures(scene) {
+  ensureNeonTextures(scene, COLORS);
   // soft round glow
   canvasTexture(scene, 'fx-dot', 64, 64, (c, w, h) => {
     const g = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
@@ -197,9 +194,10 @@ export function playTone(scene, notes, { type = 'triangle', gain = 0.12 } = {}) 
     osc.stop(t0 + n.at + n.d + 0.02);
   }
 }
-export const sfxCoin = (scene, pitch = 1) => playTone(scene, [{ f: 988 * pitch, at: 0, d: 0.07 }, { f: 1319 * pitch, at: 0.06, d: 0.18 }]);
-export const sfxFail = (scene) => playTone(scene, [{ f: 330, at: 0, d: 0.18 }, { f: 247, at: 0.16, d: 0.3 }], { type: 'sawtooth', gain: 0.08 });
-export const sfxWin = (scene) => playTone(scene, [{ f: 523, at: 0, d: 0.14 }, { f: 659, at: 0.12, d: 0.14 }, { f: 784, at: 0.24, d: 0.14 }, { f: 1047, at: 0.36, d: 0.4 }]);
+// Coin / result sounds come from the shared neon audio engine (volume, mute and limiter apply).
+export const sfxCoin = (scene, pitch = 1) => getAudio(scene).coin(pitch);
+export const sfxFail = (scene) => getAudio(scene).lose();
+export const sfxWin = (scene) => getAudio(scene).win();
 
 /**
  * Draws a glowing bolt: wide soft stroke underneath, bright thin core on top.

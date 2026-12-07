@@ -3,6 +3,8 @@ import {
     COLORS, ensureFxTextures, ensureCircleTexture, fontsReady, flyCoins, fxScale, reducedMotion, sfxCoin,
 } from '../utils/fx.js';
 import { coinBurstCount, formatCoins } from '../utils/fxMath.js';
+import { getAudio } from '../audio/neonAudio.js';
+import SoundToggle from '../components/soundToggle.js';
 
 const FONT = 'Tomorrow, Roboto, sans-serif';
 const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
@@ -57,6 +59,9 @@ class PlayerJoinScene extends Phaser.Scene {
         await fontsReady();
         if (!this.alive) return;
         ensureFxTextures(this);
+        getAudio(this).setScene('lobby');            // dark, slow synthwave while we wait for an opponent
+        this.soundToggle = new SoundToggle(this);
+        this.events.once('shutdown', () => { if (this.soundToggle) this.soundToggle.destroy(); });
         ensureCircleTexture(this, 'avatar-circle', 'avatarPlaceholder');
 
         this.buildBackground();
@@ -405,7 +410,7 @@ class PlayerJoinScene extends Phaser.Scene {
             this.setTitle('MATCH FOUND', { pop: true });
             this.showVs();
             this.cards.me.pulse(); this.cards.opp.pulse();
-            try { this.sound.add('neon', { volume: 0.5 }).play(); } catch (e) { /* audio not available */ }
+            getAudio(this).matchFound(); getAudio(this).setIntensity(0.62);
             await delay(this, reducedMotion() ? 500 : 1100);
             if (!this.alive) return;
             await this.collectEntryFees();
