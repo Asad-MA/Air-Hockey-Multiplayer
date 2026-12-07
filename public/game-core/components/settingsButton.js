@@ -1,11 +1,12 @@
 import { COLORS } from '../utils/fx.js';
 import { getAudio } from '../audio/neonAudio.js';
+import SettingsPanel from './settingsPanel.js';
 
 /**
- * Small neon speaker button (top-left). Click / tap or press M to mute. While the browser still keeps
- * audio locked (before the first click / tap) it pulses as a hint.
+ * Neon gear button (top-left) that opens the settings panel: effects quality, music / sfx volume, mute.
+ * Shows a red slash when muted and pulses while the browser still keeps audio locked (before the first tap).
  */
-export default class SoundToggle {
+export default class SettingsButton {
   constructor(scene, { x = 28, y = 26, depth = 200 } = {}) {
     this.scene = scene;
     this.audio = getAudio(scene);
@@ -15,14 +16,19 @@ export default class SoundToggle {
     this.hit.on('pointerdown', (pointer, lx, ly, event) => {
       if (event && event.stopPropagation) event.stopPropagation();
       this.audio.resume();
-      this.audio.toggleMute();
       this.audio.uiClick();
+      this.toggle();
     });
-    // any first interaction unlocks audio
-    scene.input.once('pointerdown', () => this.audio.resume());
+    scene.input.once('pointerdown', () => this.audio.resume());      // any first interaction unlocks audio
     this.off = this.audio.onChange(() => this.draw());
     this.pulseEvt = scene.time.addEvent({ delay: 120, loop: true, callback: () => { if (!this.audio.unlocked) this.draw(); } });
     this.draw();
+  }
+
+  toggle() {
+    if (this.panel && this.panel.isOpen) { this.panel.close(); return; }
+    if (!this.panel) this.panel = new SettingsPanel(this.scene);
+    this.panel.open();
   }
 
   draw() {
@@ -35,21 +41,21 @@ export default class SoundToggle {
     g.fillStyle(0x0b0220, 0.75); g.fillCircle(x, y, 17);
     g.lineStyle(5, color, 0.18 * pulse); g.strokeCircle(x, y, 17);
     g.lineStyle(2, color, 0.95 * pulse); g.strokeCircle(x, y, 17);
-    g.fillStyle(0xffffff, pulse);
-    g.fillRect(x - 8, y - 4, 5, 8);
-    g.fillTriangle(x - 3, y - 4, x + 4, y - 9, x + 4, y + 9);
-    g.fillTriangle(x - 3, y - 4, x + 4, y + 9, x - 3, y + 4);
-    if (muted) {
-      g.lineStyle(2.5, COLORS.red, 1); g.lineBetween(x - 11, y - 11, x + 11, y + 11);
-    } else {
-      g.lineStyle(2, color, pulse);
-      for (const r of [7, 11]) { g.beginPath(); g.arc(x + 3, y, r, -0.7, 0.7); g.strokePath(); }
+    // gear: ring + eight teeth + hub
+    g.lineStyle(2.4, 0xffffff, pulse);
+    g.strokeCircle(x, y, 6);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      g.lineBetween(x + Math.cos(a) * 6, y + Math.sin(a) * 6, x + Math.cos(a) * 9.5, y + Math.sin(a) * 9.5);
     }
+    g.fillStyle(0xffffff, pulse); g.fillCircle(x, y, 2);
+    if (muted) { g.lineStyle(2.5, COLORS.red, 1); g.lineBetween(x - 11, y - 11, x + 11, y + 11); }
   }
 
   destroy() {
     if (this.off) this.off();
     if (this.pulseEvt) this.pulseEvt.remove(false);
+    if (this.panel) this.panel.destroy();
     this.g.destroy(); this.hit.destroy();
   }
 }

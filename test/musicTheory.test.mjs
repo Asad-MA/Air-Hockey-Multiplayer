@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  midiToHz, layerLevels, moodFor, computeIntensity, smoothTo, isDanger, PROGRESSIONS, LEAD_MOTIFS, SCENES,
+  midiToHz, layerLevels, tempoFor, moodFor, computeIntensity, smoothTo, isDanger, PROGRESSIONS, LEAD_MOTIFS, SCENES,
 } from '../public/game-core/audio/musicTheory.js';
 
 test('midiToHz: A4 = 440, octave doubles', () => {
@@ -15,6 +15,7 @@ test('layers stack up with intensity and never exceed 0..1', () => {
   assert.equal(calm.pad, 1);
   assert.equal(calm.kick, 0);
   assert.equal(calm.drive, 0);
+  assert.equal(calm.rhythm, 0);
   for (const k of Object.keys(hot)) assert.equal(hot[k], 1);
   let prev = layerLevels(0);
   for (let i = 0.05; i <= 1; i += 0.05) {
@@ -71,10 +72,27 @@ test('every mood has a 4-chord loop and a lead motif per bar, inside the bar', (
   for (const mood of Object.keys(PROGRESSIONS)) {
     assert.equal(PROGRESSIONS[mood].length, 4);
     assert.equal(LEAD_MOTIFS[mood].length, 4);
-    for (const bar of LEAD_MOTIFS[mood]) for (const [step, note, len] of bar) {
+    for (const bar of LEAD_MOTIFS[mood]) for (const [step, note, len, flag] of bar) {
+      assert.ok(flag === undefined || flag === 'v' || flag === 'b');
       assert.ok(step >= 0 && step + len <= 16, 'note must end inside the bar');
       assert.ok(note > 40 && note < 100);
     }
   }
   for (const s of Object.values(SCENES)) assert.ok(PROGRESSIONS[s.mood] && s.bpm > 40);
+});
+
+test('tempo follows the heat of the match, bounded around the scene tempo', () => {
+  assert.ok(tempoFor(126, 1) > tempoFor(126, 0.5));
+  assert.ok(tempoFor(126, 0.5) > tempoFor(126, 0));
+  assert.ok(Math.abs(tempoFor(100, 0) - 90) < 1e-9);
+  assert.ok(Math.abs(tempoFor(100, 1) - 118) < 1e-9);
+  assert.equal(tempoFor(100, 5), tempoFor(100, 1));
+  assert.equal(tempoFor(100, -3), tempoFor(100, 0));
+});
+
+test('the guitar layers arrive in a musical order as the heat builds', () => {
+  const order = ['kick', 'hat', 'bass', 'rhythm', 'snare', 'arp', 'lead', 'drive'];
+  const firstAudible = (k) => { for (let i = 0; i <= 100; i++) if (layerLevels(i / 100)[k] > 0.05) return i; return 101; };
+  const at = order.map(firstAudible);
+  for (let i = 1; i < at.length; i++) assert.ok(at[i] >= at[i - 1], `${order[i]} should not enter before ${order[i - 1]}`);
 });

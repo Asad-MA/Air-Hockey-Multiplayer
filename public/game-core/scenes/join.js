@@ -4,7 +4,7 @@ import {
 } from '../utils/fx.js';
 import { coinBurstCount, formatCoins } from '../utils/fxMath.js';
 import { getAudio } from '../audio/neonAudio.js';
-import SoundToggle from '../components/soundToggle.js';
+import SettingsButton from '../components/settingsButton.js';
 
 const FONT = 'Tomorrow, Roboto, sans-serif';
 const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
@@ -60,7 +60,7 @@ class PlayerJoinScene extends Phaser.Scene {
         if (!this.alive) return;
         ensureFxTextures(this);
         getAudio(this).setScene('lobby');            // dark, slow synthwave while we wait for an opponent
-        this.soundToggle = new SoundToggle(this);
+        this.soundToggle = new SettingsButton(this);
         this.events.once('shutdown', () => { if (this.soundToggle) this.soundToggle.destroy(); });
         ensureCircleTexture(this, 'avatar-circle', 'avatarPlaceholder');
 

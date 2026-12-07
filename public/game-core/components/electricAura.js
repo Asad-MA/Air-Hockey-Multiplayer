@@ -1,5 +1,6 @@
 import { lightningPath } from '../utils/fxMath.js';
-import { drawBolt, fxScale, reducedMotion } from '../utils/fx.js';
+import { drawBolt, fxScale, fxLevel, reducedMotion } from '../utils/fx.js';
+import { maxArcsFor } from '../utils/fxQuality.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const FLICKER_MS = 55;
@@ -18,6 +19,7 @@ export default class ElectricAura {
     this.items = [];
     this.bursts = [];
     this.scale = fxScale();
+    this.maxArcs = maxArcsFor(fxLevel());
     this.reduced = reducedMotion();
   }
 
@@ -32,7 +34,7 @@ export default class ElectricAura {
   burst(x, y, { color, count = 6, length = 60, life = 190, width = 1.5 } = {}) {
     const n = Math.max(2, Math.round(count * this.scale));
     for (let i = 0; i < n; i++) {
-      if (this.bursts.length > 60) this.bursts.shift();      // hard cap
+      if (this.bursts.length > 40 + this.maxArcs * 5) this.bursts.shift();      // hard cap
       const a = Math.random() * Math.PI * 2;
       const len = length * rand(0.55, 1);
       this.bursts.push({
@@ -45,7 +47,7 @@ export default class ElectricAura {
   roll(item) {
     const r = item.sprite.displayWidth / 2;
     const L = Math.min(1, Math.max(0, item.level()));
-    const count = Math.max(1, Math.round(item.arcs * (0.5 + L * 1.4) * this.scale));
+    const count = Math.min(this.maxArcs, Math.max(1, Math.round(item.arcs * (0.5 + L * 1.4) * this.scale)));
     const paths = [];
     for (let i = 0; i < count; i++) {
       // an arc that crawls along the rim

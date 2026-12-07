@@ -8,10 +8,11 @@ import FrameSparks from '../components/frameSparks.js';
 import PuckFx from '../components/puckFx.js';
 import ElectricAura from '../components/electricAura.js';
 import PaddleFx from '../components/paddleFx.js';
-import SoundToggle from '../components/soundToggle.js';
+import SettingsButton from '../components/settingsButton.js';
+import { onSettingsChange } from '../utils/settings.js';
 import AmbientField from '../components/ambientField.js';
 import { getAudio } from '../audio/neonAudio.js';
-import { ensureFxTextures, COLORS } from '../utils/fx.js';
+import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 
 /**
@@ -44,7 +45,6 @@ const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction i
 // false: draw it from the simulation like everything else (never overlaps the puck, +<=1 frame latency).
 const DRAW_PADDLE_AT_POINTER = false;
 const LOCAL_HIT_DEDUPE_MS = 120;
-const REDUCED = (() => { try { return !!window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } })();
 const PING_INTERVAL_MS = 2000;
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -102,15 +102,10 @@ class Game extends Phaser.Scene {
     this.renderFrame(0);
 
     // electric particle theme: arcs + glow on the puck and both paddles, sparks on the table frame
-    this.ambient = new AmbientField(this);
-    this.aura = new ElectricAura(this, { depth: 2 });
-    this.puckFx = new PuckFx(this, this.puck, this.aura);
-    this.paddleFx = {
-      me: new PaddleFx(this, this.paddle, { color: COLORS.cyan, aura: this.aura }),
-      opp: new PaddleFx(this, this.paddle2, { color: COLORS.magenta, aura: this.aura }),
-    };
-    this.frameSparks = new FrameSparks(this);
-    this.soundToggle = new SoundToggle(this);
+    this.createFx();
+    this.settingsButton = new SettingsButton(this);
+    // changing the effects quality in the settings panel rebuilds the particle layers live
+    this.offSettings = onSettingsChange((st, changed) => { if (changed.includes('quality')) this.createFx(); });
 
     this.renderPlayer(this.players[0], 62, 26, true);
     this.renderPlayer(this.players[1], this.scale.width - 12, 26, false);
@@ -142,14 +137,35 @@ class Game extends Phaser.Scene {
 
     this.events.once('shutdown', () => {
       if (this.pingTimer) this.pingTimer.remove();
-      if (this.puckFx) this.puckFx.destroy();
-      if (this.paddleFx) { this.paddleFx.me.destroy(); this.paddleFx.opp.destroy(); }
-      if (this.aura) this.aura.destroy();
-      if (this.ambient) this.ambient.destroy();
-      if (this.frameSparks) this.frameSparks.destroy();
-      if (this.soundToggle) this.soundToggle.destroy();
+      this.destroyFx();
+      if (this.offSettings) this.offSettings();
+      if (this.settingsButton) this.settingsButton.destroy();
       this.stopTickers();
     });
+  }
+
+  /** (Re)builds every particle / electricity layer for the current quality level ('off' builds none). */
+  createFx() {
+    this.destroyFx();
+    if (!fxEnabled()) return;
+    this.ambient = new AmbientField(this);
+    this.aura = new ElectricAura(this, { depth: 2 });
+    this.puckFx = new PuckFx(this, this.puck, this.aura);
+    this.paddleFx = {
+      me: new PaddleFx(this, this.paddle, { color: COLORS.cyan, aura: this.aura }),
+      opp: new PaddleFx(this, this.paddle2, { color: COLORS.magenta, aura: this.aura }),
+    };
+    this.frameSparks = new FrameSparks(this);
+    if (this.phase === 'goal') this.puckFx.setActive(false);
+  }
+
+  destroyFx() {
+    if (this.puckFx) this.puckFx.destroy();
+    if (this.paddleFx) { this.paddleFx.me.destroy(); this.paddleFx.opp.destroy(); }
+    if (this.aura) this.aura.destroy();
+    if (this.ambient) this.ambient.destroy();
+    if (this.frameSparks) this.frameSparks.destroy();
+    this.puckFx = this.paddleFx = this.aura = this.ambient = this.frameSparks = null;
   }
 
   setScores(you, opp) {
@@ -450,14 +466,14 @@ class Game extends Phaser.Scene {
       const dMe = (cur.me.x - x) ** 2 + (cur.me.y - y) ** 2;
       const dOpp = (cur.opp.x - x) ** 2 + (cur.opp.y - y) ** 2;
       const mine = dMe <= dOpp;
-      this.paddleFx[mine ? 'me' : 'opp'].pulse(power);
-      this.puckFx.hit('p', p, s, mine ? COLORS.cyan : COLORS.magenta);
+      if (this.paddleFx) this.paddleFx[mine ? 'me' : 'opp'].pulse(power);
+      if (this.puckFx) this.puckFx.hit('p', p, s, mine ? COLORS.cyan : COLORS.magenta);
       this.audio.hitPaddle(s, { pan });
-      if (power > 0.8 && !REDUCED) this.cameras.main.shake(90, 0.0025);
+      if (power > 0.8 && shakeAllowed()) this.cameras.main.shake(90, 0.0025);
     } else {
       const color = y < TABLE.H / 2 ? COLORS.magenta : COLORS.cyan;   // the side's colour: opponent top, me bottom
-      this.puckFx.hit('w', p, s, color);
-      this.frameSparks.hit(x, y, s);          // electricity jumps along the wall that was hit
+      if (this.puckFx) this.puckFx.hit('w', p, s, color);
+      if (this.frameSparks) this.frameSparks.hit(x, y, s);          // electricity jumps along the wall that was hit
       this.audio.hitWall(s, { pan });
     }
   }
@@ -467,10 +483,10 @@ class Game extends Phaser.Scene {
     this.audio.goal(scorer === 'you');
     this.setScores(scores.you, scores.opp);
     this.infoOverlay.show(scorer === 'you' ? 'Goal!' : 'Goal', 2000);
-    this.cameras.main.shake(500, 0.005);
+    if (shakeAllowed()) this.cameras.main.shake(500, 0.005);
     this.tweens.add({ targets: this.puck, alpha: 0, duration: 100, ease: 'Linear' });
-    this.puckFx.setActive(false);
-    this.frameSparks.goal(scorer === 'you');   // the player's goals go into the top goal
+    if (this.puckFx) this.puckFx.setActive(false);
+    if (this.frameSparks) this.frameSparks.goal(scorer === 'you');   // the player's goals go into the top goal
   }
 
   handleReset({ epoch, scores }) {
@@ -486,7 +502,7 @@ class Game extends Phaser.Scene {
     this.infoOverlay.hide();
     if (scores) this.setScores(scores.you, scores.opp);
     this.tweens.add({ targets: this.puck, alpha: 1, duration: 100, ease: 'Linear' });
-    this.puckFx.setActive(true);
+    if (this.puckFx) this.puckFx.setActive(true);
   }
 
   onPong(sentAt) {
