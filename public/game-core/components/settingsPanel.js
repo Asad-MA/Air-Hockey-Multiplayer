@@ -1,35 +1,31 @@
 import { COLORS } from '../utils/fx.js';
 import { getAudio } from '../audio/neonAudio.js';
 import { getSettings, updateSettings, onSettingsChange } from '../utils/settings.js';
-import { QUALITY_LEVELS, QUALITY_LABELS } from '../utils/fxQuality.js';
+import { QUALITY_LEVELS, QUALITY_LABELS, EFFECTS, EFFECT_LEVELS } from '../utils/fxQuality.js';
 
 const FONT = 'Tomorrow, Roboto, sans-serif';
 const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
-
-const HINTS = {
-  off: 'No particles or electricity. Best performance.',
-  normal: 'Light sparks and glow.',
-  high: 'Full neon sparks, arcs and screen shake.',
-  veryhigh: 'Dense particles and lots of lightning.',
-  ultra: 'Maximum particles. Needs a strong device.',
-};
+const LEVEL_SHORT = { normal: 'NORMAL', high: 'HIGH', veryhigh: 'V.HIGH', ultra: 'ULTRA' };
 
 /**
- * Modal settings card: visual-effects quality (OFF / NORMAL / HIGH / V.HIGH / ULTRA), music volume,
- * sound-effects volume and mute. Changes apply live and are saved. The match keeps running behind it.
+ * Modal settings card with two tabs:
+ *   EFFECTS : preset (OFF / NORMAL / HIGH / V.HIGH / ULTRA) + every effect with its own ON/OFF switch and level
+ *   AUDIO   : music volume, sound-effects volume, mute
+ * Changes apply live and are saved (the dashboard edits the very same settings). The match keeps running behind it.
+ * The whole card is one container that scales down to fit short screens.
  */
 export default class SettingsPanel {
   constructor(scene) {
     this.scene = scene;
     this.audio = getAudio(scene);
     this.isOpen = false;
-    this.items = [];
+    this.tab = 'effects';
     this.drag = null;
     this.unsub = onSettingsChange(() => this.refresh());
     this.onMove = (p) => { if (this.drag) this.drag.set(p.x); };
     this.onUp = () => {
       if (!this.drag) return;
-      if (this.drag.key === 'sfx') { this.audio.hitPaddle(520); }
+      if (this.drag.key === 'sfx') this.audio.hitPaddle(520);
       this.drag = null;
     };
     this.onEsc = () => { if (this.isOpen) this.close(); };
@@ -37,88 +33,114 @@ export default class SettingsPanel {
 
   build() {
     const s = this.scene;
-    const cam = s.cameras.main;
-    const z = cam.zoom || 1;
-    const W = s.scale.width / z;
-    const H = s.scale.height / z;
-    const cx = s.scale.width / 2;
-    const cy = s.scale.height / 2;
-    const pw = Math.min(340, W - 24);
-    const ph = 372;
-    const left = cx - pw / 2;
-    const top = cy - ph / 2;
+    const z = s.cameras.main.zoom || 1;
+    const W = s.scale.width / z; const H = s.scale.height / z;
+    const pw = 360; const ph = 486;
+    const fit = Math.min(1, (W - 12) / pw, (H - 12) / ph);
     const D = 300;
-    const add = (o) => { o.setScrollFactor(0); this.items.push(o); return o; };
+    this.items = [];                       // everything that is not in the container (backdrop)
 
-    // dim backdrop (a tap outside the card closes)
-    this.blocker = add(s.add.rectangle(cx, cy, W * 2, H * 2, 0x05010f, 0.72).setDepth(D).setInteractive());
+    this.blocker = s.add.rectangle(s.scale.width / 2, s.scale.height / 2, W * 2, H * 2, 0x05010f, 0.72).setScrollFactor(0).setDepth(D).setInteractive();
     this.blocker.on('pointerdown', () => this.close());
+    this.items.push(this.blocker);
 
-    const card = add(s.add.graphics().setDepth(D + 1));
-    card.fillStyle(COLORS.ink, 0.97); card.fillRoundedRect(left, top, pw, ph, 14);
-    card.lineStyle(6, COLORS.cyan, 0.18); card.strokeRoundedRect(left, top, pw, ph, 14);
-    card.lineStyle(2, COLORS.cyan, 0.95); card.strokeRoundedRect(left, top, pw, ph, 14);
-    const cardHit = add(s.add.rectangle(cx, cy, pw, ph, 0xffffff, 0.001).setDepth(D + 1).setInteractive());   // swallow taps on the card
-    cardHit.on('pointerdown', (p, lx, ly, e) => e && e.stopPropagation && e.stopPropagation());
+    const root = s.add.container(s.scale.width / 2, s.scale.height / 2).setScrollFactor(0).setDepth(D + 1).setScale(fit);
+    this.root = root;
+    this.items.push(root);
+    const add = (o) => { root.add(o); return o; };
+    const L = -pw / 2; const T = -ph / 2;
+
+    const card = add(s.add.graphics());
+    card.fillStyle(COLORS.ink, 0.97); card.fillRoundedRect(L, T, pw, ph, 14);
+    card.lineStyle(6, COLORS.cyan, 0.18); card.strokeRoundedRect(L, T, pw, ph, 14);
+    card.lineStyle(2, COLORS.cyan, 0.95); card.strokeRoundedRect(L, T, pw, ph, 14);
+    const swallow = add(s.add.rectangle(0, 0, pw, ph, 0xffffff, 0.001).setInteractive());
+    swallow.on('pointerdown', (p, lx, ly, e) => e && e.stopPropagation && e.stopPropagation());
 
     const text = (x, y, str, size, color = '#e6f7ff', weight = '700', origin = [0.5, 0.5]) => add(s.add.text(x, y, str, {
       fontFamily: FONT, fontStyle: weight, fontSize: `${size}px`, color, letterSpacing: 1,
-    }).setOrigin(origin[0], origin[1]).setDepth(D + 3));
+    }).setOrigin(origin[0], origin[1]));
+    const button = (x, y, w, h, onTap) => {
+      const gfx = add(s.add.graphics());
+      const label = text(x + w / 2, y + h / 2, '', 10, '#e6f7ff', '800');
+      const zone = add(s.add.rectangle(x + w / 2, y + h / 2, w, h, 0xffffff, 0.001).setInteractive({ useHandCursor: true }));
+      zone.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.audio.uiClick(); onTap(); });
+      return { gfx, label, x, y, w, h, zone };
+    };
 
-    text(cx, top + 26, 'SETTINGS', 20, '#ffffff', '800').setShadow(0, 0, css(COLORS.cyan), 12, true, true);
-    const close = text(left + pw - 22, top + 24, 'X', 18, css(COLORS.magenta), '800').setInteractive({ useHandCursor: true });
+    text(0, T + 26, 'SETTINGS', 20, '#ffffff', '800').setShadow(0, 0, css(COLORS.cyan), 12, true, true);
+    const close = text(L + pw - 22, T + 24, 'X', 18, css(COLORS.magenta), '800').setInteractive({ useHandCursor: true });
     close.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.audio.uiClick(); this.close(); });
 
-    // ── visual effects quality ──
-    text(left + 20, top + 62, 'VISUAL EFFECTS', 12, css(COLORS.cyan), '800', [0, 0.5]);
-    const n = QUALITY_LEVELS.length; const gap = 6;
-    const bw = (pw - 40 - gap * (n - 1)) / n;
-    this.qBtns = QUALITY_LEVELS.map((q, i) => {
-      const bx = left + 20 + i * (bw + gap);
-      const bg = add(s.add.graphics().setDepth(D + 2));
-      const label = text(bx + bw / 2, top + 96, QUALITY_LABELS[q], 11, '#e6f7ff', '800');
-      const zone = add(s.add.rectangle(bx + bw / 2, top + 96, bw, 36, 0xffffff, 0.001).setDepth(D + 4).setInteractive({ useHandCursor: true }));
-      zone.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.audio.uiClick(); updateSettings({ quality: q }); });
-      return { q, bx, bw, bg, label, y: top + 96 };
-    });
-    this.hint = text(cx, top + 136, '', 11, '#a99fd6', '400');
-    this.hint.setWordWrapWidth(pw - 40).setAlign('center');
+    // tabs
+    const tw = (pw - 44) / 2;
+    this.tabs = {
+      effects: button(L + 18, T + 52, tw, 30, () => this.setTab('effects')),
+      audio: button(L + 26 + tw, T + 52, tw, 30, () => this.setTab('audio')),
+    };
+    this.tabs.effects.label.setText('EFFECTS'); this.tabs.audio.label.setText('AUDIO');
 
-    // ── sliders ──
+    // ── EFFECTS tab ──
+    this.fxGroup = [];
+    const fx = (o) => { this.fxGroup.push(o); return o; };
+    fx(text(L + 18, T + 104, 'PRESET', 11, css(COLORS.cyan), '800', [0, 0.5]));
+    this.presetLabel = fx(text(L + pw - 18, T + 104, '', 10, '#a99fd6', '700', [1, 0.5]));
+    const n = QUALITY_LEVELS.length; const gap = 5; const pbw = (pw - 36 - gap * (n - 1)) / n;
+    this.presetBtns = QUALITY_LEVELS.map((q, i) => {
+      const b = button(L + 18 + i * (pbw + gap), T + 118, pbw, 28, () => updateSettings({ preset: q }));
+      b.q = q; b.label.setText(QUALITY_LABELS[q]); b.label.setFontSize(9);
+      this.fxGroup.push(b.gfx, b.label, b.zone);
+      return b;
+    });
+
+    this.rows = EFFECTS.map((e, i) => {
+      const y = T + 164 + i * 38;
+      const name = fx(text(L + 18, y + 14, e.label.toUpperCase(), 9, '#e6f7ff', '800', [0, 0.5]));
+      name.setWordWrapWidth(104);
+      const toggle = button(L + 124, y + 2, 42, 24, () => updateSettings({ effects: { [e.id]: { on: !getSettings().effects[e.id].on } } }));
+      this.fxGroup.push(toggle.gfx, toggle.label, toggle.zone);
+      const lw = 38; const lg = 3;
+      const levels = EFFECT_LEVELS.map((lvl, k) => {
+        const b = button(L + 174 + k * (lw + lg), y + 2, lw, 24, () => updateSettings({ effects: { [e.id]: { on: true, level: lvl } } }));
+        b.lvl = lvl; b.label.setText(LEVEL_SHORT[lvl]); b.label.setFontSize(8);
+        this.fxGroup.push(b.gfx, b.label, b.zone);
+        return b;
+      });
+      return { id: e.id, name, toggle, levels };
+    });
+
+    // ── AUDIO tab ──
+    this.audioGroup = [];
+    const au = (o) => { this.audioGroup.push(o); return o; };
     this.sliders = {};
     const slider = (key, label, y) => {
-      text(left + 20, y - 18, label, 12, css(COLORS.cyan), '800', [0, 0.5]);
-      const val = text(left + pw - 20, y - 18, '', 12, '#ffffff', '800', [1, 0.5]);
-      const x0 = left + 28; const x1 = left + pw - 28;
-      const g = add(s.add.graphics().setDepth(D + 2));
-      const zone = add(s.add.rectangle((x0 + x1) / 2, y, x1 - x0 + 30, 38, 0xffffff, 0.001).setDepth(D + 4).setInteractive({ useHandCursor: true }));
+      au(text(L + 24, y - 20, label, 12, css(COLORS.cyan), '800', [0, 0.5]));
+      const val = au(text(L + pw - 24, y - 20, '', 12, '#ffffff', '800', [1, 0.5]));
+      const x0 = L + 34; const x1 = L + pw - 34;
+      const g = au(add(s.add.graphics()));
+      const zone = au(add(s.add.rectangle((x0 + x1) / 2, y, x1 - x0 + 34, 40, 0xffffff, 0.001).setInteractive({ useHandCursor: true })));
       const set = (px) => {
-        const v = Math.min(1, Math.max(0, (px - x0) / (x1 - x0)));
+        const lx = (px - root.x) / root.scaleX;               // pointer -> card space
+        const v = Math.min(1, Math.max(0, (lx - x0) / (x1 - x0)));
         updateSettings({ [key]: Math.round(v * 100) / 100 });
       };
       zone.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.drag = { key, set }; set(p.x); });
       this.sliders[key] = { g, val, x0, x1, y };
     };
-    slider('music', 'MUSIC', top + 196);
-    slider('sfx', 'SOUND EFFECTS', top + 256);
+    slider('music', 'MUSIC', T + 150);
+    slider('sfx', 'SOUND EFFECTS', T + 226);
+    this.muteBtn = button(L + 24, T + 270, pw - 48, 34, () => this.audio.toggleMute());
+    this.audioGroup.push(this.muteBtn.gfx, this.muteBtn.label, this.muteBtn.zone);
+    au(text(0, T + 340, 'The soundtrack speeds up and adds guitars\nas the match heats up.', 10, '#7a70a8', '400')).setAlign('center');
 
-    // ── mute + done ──
-    this.muteG = add(s.add.graphics().setDepth(D + 2));
-    this.muteText = text(cx, top + 312, '', 12, '#ffffff', '800');
-    const muteZone = add(s.add.rectangle(cx - pw / 4, top + 312, (pw - 50) / 2, 34, 0xffffff, 0.001).setDepth(D + 4).setInteractive({ useHandCursor: true }));
-    muteZone.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.audio.toggleMute(); this.audio.uiClick(); });
-    this.muteBox = { x: left + 20, y: top + 295, w: (pw - 50) / 2, h: 34 };
-    this.muteText.setPosition(this.muteBox.x + this.muteBox.w / 2, top + 312);
-
-    this.doneG = add(s.add.graphics().setDepth(D + 2));
-    this.doneBox = { x: left + 30 + (pw - 50) / 2, y: top + 295, w: (pw - 50) / 2, h: 34 };
-    this.doneG.fillStyle(COLORS.cyan, 0.9); this.doneG.fillRoundedRect(this.doneBox.x, this.doneBox.y, this.doneBox.w, this.doneBox.h, 8);
-    text(this.doneBox.x + this.doneBox.w / 2, top + 312, 'DONE', 13, '#0b0220', '800');
-    const doneZone = add(s.add.rectangle(this.doneBox.x + this.doneBox.w / 2, top + 312, this.doneBox.w, 34, 0xffffff, 0.001).setDepth(D + 4).setInteractive({ useHandCursor: true }));
-    doneZone.on('pointerdown', (p, lx, ly, e) => { if (e && e.stopPropagation) e.stopPropagation(); this.audio.uiClick(); this.close(); });
-
-    text(cx, top + ph - 14, 'TIP: PRESS M TO MUTE', 10, '#7a70a8', '400');
+    // ── footer ──
+    const done = button(L + pw / 2 - 70, T + ph - 62, 140, 34, () => this.close());
+    done.gfx.fillStyle(COLORS.cyan, 0.95); done.gfx.fillRoundedRect(done.x, done.y, done.w, done.h, 8);
+    done.label.setText('DONE').setColor('#0b0220').setFontSize(13);
+    text(0, T + ph - 16, 'TIP: PRESS M TO MUTE  -  ESC TO CLOSE', 9, '#7a70a8', '400');
   }
+
+  setTab(tab) { this.tab = tab; this.refresh(); }
 
   open() {
     if (this.isOpen) return;
@@ -129,8 +151,8 @@ export default class SettingsPanel {
     this.scene.input.on('pointerupoutside', this.onUp);
     if (this.scene.input.keyboard) this.scene.input.keyboard.on('keydown-ESC', this.onEsc);
     this.refresh();
-    this.items.forEach((o) => { if (o.setAlpha) o.setAlpha(0); });
-    this.scene.tweens.add({ targets: this.items, alpha: 1, duration: 140 });
+    this.root.setAlpha(0);
+    this.scene.tweens.add({ targets: this.root, alpha: 1, duration: 140 });
   }
 
   close() {
@@ -141,43 +163,58 @@ export default class SettingsPanel {
     this.scene.input.off('pointerup', this.onUp);
     this.scene.input.off('pointerupoutside', this.onUp);
     if (this.scene.input.keyboard) this.scene.input.keyboard.off('keydown-ESC', this.onEsc);
-    this.scene.tweens.killTweensOf(this.items);
+    this.scene.tweens.killTweensOf(this.root);
     this.items.forEach((o) => o.destroy());
     this.items = [];
+  }
+
+  /** Style a button: filled (selected), outlined (idle) or dimmed (disabled). */
+  paint(b, { on = false, dim = false, color = COLORS.cyan, label } = {}) {
+    b.gfx.clear();
+    b.gfx.fillStyle(on ? color : 0x1a0f3d, on ? 0.95 : 0.9);
+    b.gfx.fillRoundedRect(b.x, b.y, b.w, b.h, 7);
+    b.gfx.lineStyle(1.5, on ? 0xffffff : COLORS.violet, on ? 0.9 : 0.7);
+    b.gfx.strokeRoundedRect(b.x, b.y, b.w, b.h, 7);
+    b.label.setColor(on ? '#0b0220' : '#e6f7ff');
+    b.gfx.setAlpha(dim ? 0.4 : 1); b.label.setAlpha(dim ? 0.45 : 1);
+    if (label) b.label.setText(label);
   }
 
   /** Redraw every control from the current settings. */
   refresh() {
     if (!this.isOpen) return;
     const st = getSettings();
-    for (const b of this.qBtns) {
-      const on = b.q === st.quality;
-      b.bg.clear();
-      b.bg.fillStyle(on ? COLORS.cyan : 0x1a0f3d, on ? 0.95 : 0.9);
-      b.bg.fillRoundedRect(b.bx, b.y - 18, b.bw, 36, 8);
-      b.bg.lineStyle(1.5, on ? 0xffffff : COLORS.violet, on ? 0.9 : 0.7);
-      b.bg.strokeRoundedRect(b.bx, b.y - 18, b.bw, 36, 8);
-      b.label.setColor(on ? '#0b0220' : '#e6f7ff');
-    }
-    this.hint.setText(HINTS[st.quality] || '');
+    const showFx = this.tab === 'effects';
+    this.fxGroup.forEach((o) => o.setVisible(showFx));
+    this.audioGroup.forEach((o) => o.setVisible(!showFx));
+    this.paint(this.tabs.effects, { on: showFx }); this.paint(this.tabs.audio, { on: !showFx });
+    // zones must not catch taps while hidden
+    for (const o of this.fxGroup) if (o.input) o.input.enabled = showFx;
+    for (const o of this.audioGroup) if (o.input) o.input.enabled = !showFx;
 
-    for (const [key, sl] of Object.entries(this.sliders)) {
-      const v = st[key];
-      const kx = sl.x0 + (sl.x1 - sl.x0) * v;
-      sl.g.clear();
-      sl.g.lineStyle(4, 0x2a1a5e, 1); sl.g.lineBetween(sl.x0, sl.y, sl.x1, sl.y);
-      sl.g.lineStyle(4, COLORS.cyan, 1); sl.g.lineBetween(sl.x0, sl.y, kx, sl.y);
-      sl.g.fillStyle(COLORS.cyan, 0.25); sl.g.fillCircle(kx, sl.y, 14);
-      sl.g.fillStyle(0xffffff, 1); sl.g.fillCircle(kx, sl.y, 8);
-      sl.val.setText(`${Math.round(v * 100)}%`);
+    if (showFx) {
+      for (const b of this.presetBtns) this.paint(b, { on: b.q === st.preset });
+      this.presetLabel.setText(st.preset === 'custom' ? 'CUSTOM MIX' : '');
+      for (const row of this.rows) {
+        const e = st.effects[row.id];
+        this.paint(row.toggle, { on: e.on, color: COLORS.lime, label: e.on ? 'ON' : 'OFF' });
+        row.name.setAlpha(e.on ? 1 : 0.55);
+        for (const b of row.levels) this.paint(b, { on: e.on && b.lvl === e.level, dim: !e.on });
+      }
+    } else {
+      for (const [key, sl] of Object.entries(this.sliders)) {
+        const v = st[key];
+        const kx = sl.x0 + (sl.x1 - sl.x0) * v;
+        sl.g.clear();
+        sl.g.lineStyle(4, 0x2a1a5e, 1); sl.g.lineBetween(sl.x0, sl.y, sl.x1, sl.y);
+        sl.g.lineStyle(4, COLORS.cyan, 1); sl.g.lineBetween(sl.x0, sl.y, kx, sl.y);
+        sl.g.fillStyle(COLORS.cyan, 0.25); sl.g.fillCircle(kx, sl.y, 14);
+        sl.g.fillStyle(0xffffff, 1); sl.g.fillCircle(kx, sl.y, 8);
+        sl.val.setText(`${Math.round(v * 100)}%`);
+      }
+      this.paint(this.muteBtn, { on: st.muted, color: COLORS.red, label: st.muted ? 'SOUND: MUTED' : 'SOUND: ON' });
+      this.muteBtn.label.setFontSize(12);
     }
-
-    const b = this.muteBox; const muted = st.muted;
-    this.muteG.clear();
-    this.muteG.fillStyle(muted ? COLORS.red : 0x1a0f3d, muted ? 0.9 : 0.9);
-    this.muteG.fillRoundedRect(b.x, b.y, b.w, b.h, 8);
-    this.muteG.lineStyle(1.5, muted ? COLORS.red : COLORS.violet, 0.9); this.muteG.strokeRoundedRect(b.x, b.y, b.w, b.h, 8);
-    this.muteText.setText(muted ? 'SOUND: MUTED' : 'SOUND: ON');
   }
 
   destroy() {

@@ -1,0 +1,73 @@
+.game-settings {
+    background: linear-gradient(45deg, #2a2832, #1c1b22);
+    border: 1px solid #262430;
+    border-radius: 10px;
+    padding: 12px 20px 20px;
+}
+
+.game-settings .gs-block { margin-top: 18px; }
+
+.game-settings .gs-title {
+    font: 800 12px 'Tomorrow', sans-serif;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: #2fd9ff;
+    margin: 0 0 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.game-settings .gs-custom { color: #a99fd6; font-weight: 700; letter-spacing: 1px; }
+
+.game-settings .gs-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.game-settings .gs-btn {
+    background: #1a0f3d;
+    color: #e6f7ff;
+    border: 1.5px solid #7a4dff80;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font: 800 11px 'Tomorrow', sans-serif;
+    letter-spacing: 1px;
+    cursor: pointer;
+    transition: background .15s, box-shadow .15s, opacity .15s;
+}
+
+.game-settings .gs-btn:hover { box-shadow: 0 0 10px #2fd9ff55; }
+.game-settings .gs-btn:focus-visible { outline: 2px solid #2fd9ff; outline-offset: 2px; }
+.game-settings .gs-btn.is-on { background: #2fd9ff; color: #0b0220; border-color: #ffffffcc; box-shadow: 0 0 12px #2fd9ff77; }
+.game-settings .gs-btn.is-toggle-on { background: #7dff9a; color: #0b0220; border-color: #ffffffcc; box-shadow: 0 0 12px #7dff9a66; }
+.game-settings .gs-btn.is-muted { background: #ff4d6d; color: #fff; border-color: #ffffffcc; }
+.game-settings .gs-btn.is-dim { opacity: .4; }
+
+.game-settings .gs-row {
+    display: grid;
+    grid-template-columns: minmax(150px, 1.4fr) 64px auto;
+    gap: 12px;
+    align-items: center;
+    padding: 10px 0;
+    border-top: 1px solid #2d2c33;
+}
+
+.game-settings .gs-row:first-of-type { border-top: 0; }
+.game-settings .gs-name { font: 700 12px 'Tomorrow', sans-serif; letter-spacing: .5px; color: #e6f7ff; }
+.game-settings .gs-desc { display: block; font: 400 11px 'Tomorrow', sans-serif; color: #908ca8; margin-top: 3px; letter-spacing: .3px; }
+.game-settings .gs-row.is-off .gs-name { opacity: .55; }
+.game-settings .gs-levels { display: flex; gap: 5px; flex-wrap: wrap; }
+.game-settings .gs-levels .gs-btn { padding: 8px 10px; font-size: 10px; }
+
+.game-settings .gs-slider { display: grid; grid-template-columns: 120px 1fr 48px; gap: 12px; align-items: center; margin: 12px 0; }
+.game-settings .gs-slider label { font: 700 12px 'Tomorrow', sans-serif; color: #e6f7ff; letter-spacing: .5px; }
+.game-settings .gs-slider output { font: 800 12px 'Tomorrow', sans-serif; color: #fff; text-align: right; }
+.game-settings input[type=range] { width: 100%; accent-color: #2fd9ff; cursor: pointer; }
+
+.game-settings .gs-foot { margin-top: 18px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.game-settings .gs-saved { font: 400 11px 'Tomorrow', sans-serif; color: #7a70a8; }
+
+@media (max-width: 720px) {
+    .game-settings .gs-row { grid-template-columns: 1fr auto; }
+    .game-settings .gs-levels { grid-column: 1 / -1; }
+    .game-settings .gs-slider { grid-template-columns: 1fr 48px; }
+    .game-settings .gs-slider label { grid-column: 1 / -1; }
+}

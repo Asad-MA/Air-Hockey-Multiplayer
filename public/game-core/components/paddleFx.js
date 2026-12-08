@@ -1,11 +1,15 @@
-import { COLORS, ensureFxTextures, fxScale } from '../utils/fx.js';
+import { COLORS, ensureFxTextures } from '../utils/fx.js';
+import { getEffect } from '../utils/settings.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const RAD2DEG = 180 / Math.PI;
 
 /**
- * Electric look of one paddle: a pulsing halo, a ring of glowing particles on the rim, sparks that
- * are shed while it moves, crawling arcs (via the shared ElectricAura) and a punch + shockwave
- * whenever it hits the puck.
+ * Paddle effects, each behind its own setting:
+ *  - glow       : pulsing halo + crawling arcs (arcs live in the shared ElectricAura)
+ *  - sparks     : a light rim of particles and a few sparks shed while it moves fast
+ *  - collision  : a punch + shockwave ring whenever it hits the puck
+ * (the motion trail is the shared TrailLayer)
  */
 export default class PaddleFx {
   /**
@@ -17,42 +21,38 @@ export default class PaddleFx {
     this.scene = scene;
     this.paddle = paddle;
     this.color = color;
-    this.fx = fxScale();
     this.speed = 0;
     this.flare = 0;
     this.last = { x: paddle.x, y: paddle.y };
     ensureFxTextures(scene);
+    const glow = getEffect('glow'); const spk = getEffect('sparks'); const col = getEffect('collision');
+    this.sparksScale = spk.scale; this.hitOn = col.on;
 
     const r = paddle.displayWidth / 2;
-    this.halo = scene.add.image(paddle.x, paddle.y, 'fx-dot')
-      .setTint(color).setBlendMode(Phaser.BlendModes.ADD).setDepth(0).setAlpha(0.5)
-      .setDisplaySize(r * 4.2, r * 4.2);
+    if (glow.on) {
+      this.halo = scene.add.image(paddle.x, paddle.y, 'fx-dot')
+        .setTint(color).setBlendMode(Phaser.BlendModes.ADD).setDepth(0).setAlpha(0.4)
+        .setDisplaySize(r * 3.8, r * 3.8);
+      aura.track(paddle, { color, arcs: 1, level: () => 0.2 + clamp(this.speed / 900, 0, 1) * 0.6 + this.flare });
+    }
 
-    this.rim = scene.add.particles(0, 0, 'fx-dot', {
-      speed: { min: 8, max: 28 },
-      lifespan: 700,
-      frequency: Math.round(26 / this.fx),
-      scale: { start: 0.16, end: 0 },
-      alpha: { start: 0.9, end: 0 },
-      tint: [color, COLORS.electric, color],
-      blendMode: 'ADD',
-      emitZone: { type: 'edge', source: new Phaser.Geom.Circle(0, 0, r * 0.97), quantity: 1, seamless: false },
-    }).setDepth(0);
-    this.rim.startFollow(paddle);
-
-    this.sparks = scene.add.particles(0, 0, 'fx-streak', {
-      lifespan: { min: 180, max: 420 },
-      speed: { min: 50, max: 190 },
-      scale: { start: 0.55, end: 0 },
-      alpha: { start: 1, end: 0 },
-      tint: [color, COLORS.white, COLORS.electric],
-      blendMode: 'ADD',
-      rotate: { onUpdate: (p) => Phaser.Math.RadToDeg(Math.atan2(p.velocityY, p.velocityX)) },
-      emitting: false,
-    }).setDepth(1);
-
+    if (spk.on) {
+      this.rim = scene.add.particles(0, 0, 'fx-dot', {
+        speed: { min: 6, max: 22 }, lifespan: 600, frequency: Math.round(60 / spk.scale),
+        scale: { start: 0.14, end: 0 }, alpha: { start: 0.8, end: 0 },
+        tint: [color, COLORS.electric, color], blendMode: 'ADD',
+        emitZone: { type: 'edge', source: new Phaser.Geom.Circle(0, 0, r * 0.97), quantity: 1, seamless: false },
+      }).setDepth(0);
+      this.rim.startFollow(paddle);
+      this.sparks = scene.add.particles(0, 0, 'fx-streak', {
+        lifespan: { min: 160, max: 340 }, speed: { min: 40, max: 150 },
+        scale: { start: 0.42, end: 0 }, alpha: { start: 1, end: 0 },
+        tint: [color, COLORS.white, COLORS.electric], blendMode: 'ADD',
+        rotate: { onUpdate: (p) => Math.atan2(p.velocityY, p.velocityX) * RAD2DEG },
+        emitting: false,
+      }).setDepth(1);
+    }
     this.aura = aura;
-    aura.track(paddle, { color, arcs: 2, level: () => 0.25 + clamp(this.speed / 900, 0, 1) * 0.75 + this.flare });
   }
 
   /** @param {number} deltaMs  frame time */
@@ -66,45 +66,43 @@ export default class PaddleFx {
     this.last.x = p.x; this.last.y = p.y;
     this.flare = Math.max(0, this.flare - dt * 3.2);
 
-    this.halo.setPosition(p.x, p.y);
-    const pulse = 0.42 + Math.sin(this.scene.time.now / 260) * 0.06;
-    this.halo.setAlpha(clamp(pulse + this.speed / 2600 + this.flare * 0.5, 0, 1));
+    if (this.halo) {
+      this.halo.setPosition(p.x, p.y);
+      const pulse = 0.34 + Math.sin(this.scene.time.now / 260) * 0.05;
+      this.halo.setAlpha(clamp(pulse + this.speed / 3200 + this.flare * 0.45, 0, 1));
+    }
 
-    // sparks fly off a fast-moving paddle
-    if (this.speed > 160) {
-      const n = Math.round(clamp(this.speed / 400, 0.5, 3) * this.fx);
-      if (n > 0 && Math.random() < 0.7) {
-        const a = Math.random() * Math.PI * 2; const r = p.displayWidth / 2;
-        this.sparks.emitParticleAt(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, n);
-      }
+    // a few sparks fly off a really fast-moving paddle
+    if (this.sparks && this.speed > 420 && Math.random() < 0.35) {
+      const a = Math.random() * Math.PI * 2; const r = p.displayWidth / 2;
+      this.sparks.emitParticleAt(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, Math.max(1, Math.round(this.sparksScale * 0.8)));
     }
   }
 
   /** The paddle just hit the puck. */
   pulse(power = 0.6) {
     this.flare = Math.min(1, 0.5 + power * 0.6);
+    if (!this.hitOn) return;
     const p = this.paddle;
     if (!this.punching) {
       this.punching = true;
       const sx = p.scaleX; const sy = p.scaleY;
       this.scene.tweens.add({
-        targets: p, scaleX: sx * (1.08 + power * 0.1), scaleY: sy * (1.08 + power * 0.1),
+        targets: p, scaleX: sx * (1.07 + power * 0.08), scaleY: sy * (1.07 + power * 0.08),
         duration: 70, yoyo: true, ease: 'Quad.easeOut',
         onComplete: () => { p.setScale(sx, sy); this.punching = false; },
       });
     }
     const ring = this.scene.add.image(p.x, p.y, 'fx-ring')
-      .setDepth(2).setBlendMode(Phaser.BlendModes.ADD).setTint(this.color).setAlpha(0.9)
+      .setDepth(2).setBlendMode(Phaser.BlendModes.ADD).setTint(this.color).setAlpha(0.8)
       .setDisplaySize(p.displayWidth * 0.9, p.displayWidth * 0.9);
     this.scene.tweens.add({
-      targets: ring, displayWidth: p.displayWidth * (1.8 + power), displayHeight: p.displayWidth * (1.8 + power), alpha: 0,
-      duration: 300 + power * 120, ease: 'Cubic.easeOut', onComplete: () => ring.destroy(),
+      targets: ring, displayWidth: p.displayWidth * (1.7 + power), displayHeight: p.displayWidth * (1.7 + power), alpha: 0,
+      duration: 280 + power * 100, ease: 'Cubic.easeOut', onComplete: () => ring.destroy(),
     });
   }
 
   destroy() {
-    this.halo.destroy();
-    this.rim.destroy();
-    this.sparks.destroy();
+    for (const e of [this.halo, this.rim, this.sparks]) if (e) e.destroy();
   }
 }

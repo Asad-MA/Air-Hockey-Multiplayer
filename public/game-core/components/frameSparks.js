@@ -1,6 +1,7 @@
 import { TABLE, MOUTH_L, MOUTH_R } from '../physics/airHockeyPhysics.js';
 import { lightningPath, nearestWall } from '../utils/fxMath.js';
-import { COLORS, drawBolt, ensureFxTextures, fxScale, reducedMotion } from '../utils/fx.js';
+import { COLORS, drawBolt, ensureFxTextures, reducedMotion } from '../utils/fx.js';
+import { getEffect } from '../utils/settings.js';
 
 const TOP_COLOR = COLORS.magenta;     // the opponent's half
 const BOTTOM_COLOR = COLORS.cyan;     // my half
@@ -20,7 +21,11 @@ export default class FrameSparks {
   constructor(scene) {
     this.scene = scene;
     ensureFxTextures(scene);
-    this.scale = fxScale();
+    const wall = getEffect('wallSparks'); const board = getEffect('board');
+    this.scale = wall.scale;                 // hits + goal surges follow "Boundary sparks"
+    this.hitOn = wall.on;
+    this.ambientOn = board.on;               // the random crackle follows "Board particles"
+    this.ambientScale = board.scale;
     this.reduced = reducedMotion();
 
     this.glowLayer = scene.add.graphics().setDepth(2).setBlendMode(Phaser.BlendModes.ADD);
@@ -39,7 +44,7 @@ export default class FrameSparks {
     }).setDepth(3);
 
     this.alive = true;
-    this.scheduleAmbient();
+    if (this.ambientOn) this.scheduleAmbient();
   }
 
   /* ───────────── coordinate helpers ───────────── */
@@ -55,7 +60,7 @@ export default class FrameSparks {
 
   /** A wall was hit at virtual point (x,y) with impact speed `s`. */
   hit(x, y, s = 300) {
-    if (!this.alive) return;
+    if (!this.alive || !this.hitOn) return;
     const power = Math.min(1, s / 800);
     const wall = nearestWall(x, y, TABLE);
     const color = colorAt(wall.py);
@@ -86,11 +91,12 @@ export default class FrameSparks {
 
     this.addFlash(wall, color, len);
     const p = this.toScreen(wall.px, wall.py);
-    this.sparks.emitParticleAt(p.x, p.y, Math.round((10 + power * 18) * this.scale));
+    this.sparks.emitParticleAt(p.x, p.y, Math.max(1, Math.round((6 + power * 11) * this.scale)));
   }
 
   /** `towardTop`: the puck went into the TOP goal (the player scored). */
   goal(towardTop) {
+    if (!this.alive || !this.hitOn) return;
     if (!this.alive) return;
     const y = towardTop ? TABLE.WALL : TABLE.H - TABLE.WALL;
     const inward = towardTop ? 1 : -1;
@@ -168,7 +174,7 @@ export default class FrameSparks {
     }
     this.addBolt(a, b, { color: colorAt(a.y), width: 1.1, jitter: 5, segments: 6, life: 170 });
     const p = this.toScreen(a.x, a.y);
-    this.sparks.emitParticleAt(p.x, p.y, Math.round(3 * this.scale));
+    this.sparks.emitParticleAt(p.x, p.y, Math.max(1, Math.round(2 * this.ambientScale)));
   }
 
   /** Called every frame with the frame delta (ms). */

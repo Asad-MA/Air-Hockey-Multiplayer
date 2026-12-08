@@ -122,3 +122,74 @@ export function isDanger({ myScore = 0, oppScore = 0, remaining = null, scoreLim
   const closing = remaining != null && remaining > 0 && remaining <= 15;
   return matchPoint || closing;
 }
+
+/* ───────────── shredding, arp and sample inventory ───────────── */
+
+/** A harmonic-minor pool for the shred runs: A natural minor + G# (so the E-major tension chord still fits). */
+const SHRED_PCS = [0, 2, 3, 5, 7, 8, 10, 11];            // semitones above A
+export const SHRED_SCALE = Object.freeze(
+  Array.from({ length: 34 }, (_, i) => 60 + i).filter((m) => SHRED_PCS.includes(((m - 57) % 12 + 12) % 12)),
+);
+
+const ASC3 = [0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 6, 5];       // classic 3-note-per-string run
+const ZIGZAG = [0, 2, 4, 2, 4, 6, 4, 6, 8, 6, 8, 10, 8, 10, 12, 10];   // thirds: pentatonic-like sweeps
+const START_NOTE = Object.freeze({ neutral: [69, 72, 67, 71], winning: [72, 76, 74, 79], losing: [81, 79, 77, 76] });
+
+/**
+ * A 16-note high-speed run (played as 32nd notes over half a bar). Deterministic per (mood, bar) so it is
+ * stable and testable. Neutral: ascending 3-note-per-string runs. Winning: soaring zig-zag sweeps.
+ * Losing: the same pattern falling.
+ */
+export function shredRun(mood, bar, count = 16) {
+  const starts = START_NOTE[mood] || START_NOTE.neutral;
+  const startMidi = starts[((bar % 4) + 4) % 4];
+  let from = SHRED_SCALE.findIndex((m) => m >= startMidi);
+  if (from < 0) from = 0;
+  const pattern = mood === 'winning' ? ZIGZAG : ASC3;
+  const dir = mood === 'losing' ? -1 : 1;
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    let idx = from + dir * pattern[i % pattern.length];
+    // reflect at the ends of the pool instead of clipping so the run keeps moving
+    const max = SHRED_SCALE.length - 1;
+    if (idx > max) idx = max - (idx - max);
+    if (idx < 0) idx = -idx;
+    out.push(SHRED_SCALE[clamp(idx, 0, max)]);
+  }
+  return out;
+}
+
+/**
+ * Where the lead guitar shreds: the second half of bars 2 and 4 once the match is hot (drive > 0.5),
+ * the second half of every bar when it is blazing (drive > 0.9). Notes are 32nds: two per 16th step.
+ */
+export function shredWindow(bar, drive) {
+  const b = ((bar % 4) + 4) % 4;
+  const active = drive > 0.9 || (drive > 0.5 && (b === 1 || b === 3));
+  return active ? { start: 8, len: 8 } : null;
+}
+
+export const ARP_SEQ = Object.freeze([0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1, 2, 3]);
+
+/** MIDI note of arp step index i over chord ch (two octaves of chord tones). */
+export const arpPitch = (ch, i) => ch.root + 24 + ch.tones[i % 3] + 12 * Math.floor(i / 3);
+
+/**
+ * Every pitch the scheduler can ask for, so the sample bank renders exactly (and only) those.
+ * Harmony voices on the lead reuse the same samples with playbackRate 2 and 1.5.
+ */
+export function neededSamples() {
+  const roots = new Set(); const bass = new Set(); const arp = new Set(); const lead = new Map();
+  for (const prog of Object.values(PROGRESSIONS)) {
+    for (const ch of prog) {
+      roots.add(ch.root); bass.add(ch.root); bass.add(ch.root + 12);
+      for (const i of ARP_SEQ) arp.add(arpPitch(ch, i));
+    }
+  }
+  for (const bars of Object.values(LEAD_MOTIFS)) for (const bar of bars) for (const [, note, , flag] of bar) lead.set(`${note}:${flag || 'n'}`, [note, flag || 'n']);
+  for (const m of SHRED_SCALE) if (m >= 64 && m <= 93) lead.set(`${m}:n`, [m, 'n']);
+  return { roots: [...roots], bass: [...bass], arp: [...arp], lead: [...lead.values()] };
+}
+
+/** Fade times (seconds) used when the music changes scene. */
+export const SCENE_FADE = Object.freeze({ out: 0.3, in: 1.4 });

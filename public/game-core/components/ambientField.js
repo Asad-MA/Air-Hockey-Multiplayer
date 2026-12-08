@@ -1,4 +1,5 @@
-import { COLORS, ensureFxTextures, fxScale } from '../utils/fx.js';
+import { COLORS, ensureFxTextures } from '../utils/fx.js';
+import { getEffect } from '../utils/settings.js';
 
 /**
  * Slow-drifting neon motes over the whole table: the "particle heavy" backdrop that makes the
@@ -8,7 +9,7 @@ export default class AmbientField {
   constructor(scene) {
     ensureFxTextures(scene);
     const f = scene.gameFrame;
-    const k = fxScale();
+    const k = Math.max(0.3, getEffect('board').scale);
     const pulse = (max) => ({ onUpdate: (p, key, t) => Math.sin(Math.PI * t) * max });
     this.motes = scene.add.particles(0, 0, 'fx-dot', {
       x: { min: f.frameX + 14, max: f.frameX + f.frameWidth - 14 },

@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/styles/global-styles.css">
     <link rel="stylesheet" href="/styles/dashboard.css">
     <link rel="stylesheet" href="/styles/settings.css">
+    <link rel="stylesheet" href="/styles/game-settings.css">
     <title>Settings | Air Hockey Online</title>
 </head>
 
@@ -67,6 +68,8 @@
                     
                 </div>
                 <button class="text-sm font-bold update-settings">Save And Update</button>
+
+                <%- include('../partials/game-settings') %>
             </div>
 
             
@@ -145,5 +148,6 @@
         <%- include('../partials/footer') %>
 
         <script defer type="module" src="/js/pages/settings.js"></script>
+        <script type="module" src="/js/game-settings.js"></script>
 </body>
 </html>

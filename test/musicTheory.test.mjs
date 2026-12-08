@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  midiToHz, layerLevels, tempoFor, moodFor, computeIntensity, smoothTo, isDanger, PROGRESSIONS, LEAD_MOTIFS, SCENES,
+  midiToHz, layerLevels, tempoFor, shredRun, shredWindow, SHRED_SCALE, neededSamples, arpPitch, ARP_SEQ, moodFor, computeIntensity, smoothTo, isDanger, PROGRESSIONS, LEAD_MOTIFS, SCENES,
 } from '../public/game-core/audio/musicTheory.js';
 
 test('midiToHz: A4 = 440, octave doubles', () => {
@@ -95,4 +95,36 @@ test('the guitar layers arrive in a musical order as the heat builds', () => {
   const firstAudible = (k) => { for (let i = 0; i <= 100; i++) if (layerLevels(i / 100)[k] > 0.05) return i; return 101; };
   const at = order.map(firstAudible);
   for (let i = 1; i < at.length; i++) assert.ok(at[i] >= at[i - 1], `${order[i]} should not enter before ${order[i - 1]}`);
+});
+
+test('shred runs: 16 notes, in key, in range, deterministic, and they move fast across the neck', () => {
+  for (const mood of ['neutral', 'winning', 'losing']) {
+    for (let bar = 0; bar < 8; bar++) {
+      const run = shredRun(mood, bar);
+      assert.equal(run.length, 16);
+      for (const n of run) { assert.ok(SHRED_SCALE.includes(n), `${n} must be in the pool`); assert.ok(n >= 60 && n <= 93); }
+      assert.deepEqual(run, shredRun(mood, bar));
+      assert.ok(new Set(run).size >= 6, 'a run should cover several different notes');
+    }
+  }
+  assert.ok(Math.max(...shredRun('winning', 0)) > Math.max(...shredRun('neutral', 0)) - 12);
+});
+
+test('shred windows: second half of bars 2 and 4 when hot, every bar when blazing, never when calm', () => {
+  assert.equal(shredWindow(0, 0.3), null);
+  assert.equal(shredWindow(1, 0.3), null);
+  assert.ok(shredWindow(1, 0.6) && shredWindow(3, 0.6));
+  assert.equal(shredWindow(0, 0.6), null);
+  assert.equal(shredWindow(2, 0.6), null);
+  for (let b = 0; b < 4; b++) assert.deepEqual(shredWindow(b, 0.95), { start: 8, len: 8 });
+});
+
+test('the sample inventory covers every pitch the scheduler can ask for', () => {
+  const need = neededSamples();
+  assert.ok(need.roots.length >= 5);
+  const lead = new Set(need.lead.map(([m, f]) => `${m}:${f}`));
+  for (const m of shredRun('winning', 1).concat(shredRun('neutral', 3), shredRun('losing', 2))) assert.ok(lead.has(`${m}:n`), `shred note ${m}`);
+  const arp = new Set(need.arp);
+  for (const prog of [[{ root: 45, tones: [0, 3, 7] }]]) for (const ch of prog) for (const i of ARP_SEQ) assert.ok(arp.has(arpPitch(ch, i)));
+  assert.ok(need.lead.length < 120, 'keep the bank small');
 });
