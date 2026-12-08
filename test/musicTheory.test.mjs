@@ -113,10 +113,16 @@ test('shred runs: 16 notes, in key, in range, deterministic, and they move fast 
 test('shred windows: second half of bars 2 and 4 when hot, every bar when blazing, never when calm', () => {
   assert.equal(shredWindow(0, 0.3), null);
   assert.equal(shredWindow(1, 0.3), null);
-  assert.ok(shredWindow(1, 0.6) && shredWindow(3, 0.6));
-  assert.equal(shredWindow(0, 0.6), null);
-  assert.equal(shredWindow(2, 0.6), null);
-  for (let b = 0; b < 4; b++) assert.deepEqual(shredWindow(b, 0.95), { start: 8, len: 8 });
+  assert.ok(shredWindow(1, 0.5) && shredWindow(3, 0.5));
+  assert.equal(shredWindow(0, 0.5), null);
+  assert.equal(shredWindow(2, 0.5), null);
+  for (let b = 0; b < 4; b++) assert.deepEqual(shredWindow(b, 0.8), { start: 8, len: 8 });
+
+  // the lead is fast: neutral / winning bars carry at least 12 notes, one per 16th, plus a held singing note
+  for (const mood of ['neutral', 'winning']) for (const bar of LEAD_MOTIFS[mood]) {
+    assert.ok(bar.length >= 12);
+    assert.ok(bar[bar.length - 1][2] >= 4 && ['v', 'b'].includes(bar[bar.length - 1][3]));
+  }
 });
 
 test('the sample inventory covers every pitch the scheduler can ask for', () => {

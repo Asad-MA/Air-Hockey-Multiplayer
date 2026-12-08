@@ -724,9 +724,10 @@ class NeonAudio {
       if (win && s >= win.start) continue;                // the shred replaces the rest of the motif
       const fade = phraseEnd && s === last[0];             // last note of the 4-bar phrase: long release + echoes that fade away
       const d = dur * len * (fade ? 2 : 1);
-      this.leadGuitar(note, flag, t, d, 1, { rate: 1, release: fade ? 0.9 : 0.06, bus: fade ? this.buses.leadFade : this.buses.lead });
-      if (lv.drive > 0.3) this.leadGuitar(note, flag, t, d, 0.5, { rate: 2, release: fade ? 0.9 : 0.06, bus: this.buses.lead });
-      if (lv.drive > 0.7) this.leadGuitar(note, flag, t, d, 0.45, { rate: 1.5, release: fade ? 0.9 : 0.06, bus: this.buses.lead });
+      this.leadGuitar(note, flag, t, d, len < 2 ? 0.9 : 1, { rate: 1, release: fade ? 0.9 : (len < 2 ? 0.04 : 0.1), bus: fade ? this.buses.leadFade : this.buses.lead });
+      const harmony = len >= 2;                               // fast 16ths stay single-voice (keeps the voice count low)
+      if (harmony && lv.drive > 0.3) this.leadGuitar(note, flag, t, d, 0.5, { rate: 2, release: fade ? 0.9 : 0.06, bus: this.buses.lead });
+      if (harmony && lv.drive > 0.7) this.leadGuitar(note, flag, t, d, 0.45, { rate: 1.5, release: fade ? 0.9 : 0.06, bus: this.buses.lead });
     }
 
     /* SHRED: 32nd-note run, two notes per 16th step */
