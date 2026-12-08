@@ -45,7 +45,7 @@ export default class PuckFx {
         speed: { min: 6, max: 20 }, lifespan: 600, frequency: Math.round(36 / k),
         scale: { start: 0.16, end: 0 }, alpha: { start: 0.85, end: 0 },
         tint: [COLORS.cyan, COLORS.magenta, COLORS.electric], blendMode: 'ADD',
-        emitZone: { type: 'edge', source: new Phaser.Geom.Circle(0, 0, r * 0.95), quantity: 1, seamless: false },
+        emitZone: { type: 'edge', source: new Phaser.Geom.Circle(0, 0, r * 0.95), quantity: 1, seamless: true },
       }).setDepth(0);
       this.rim.startFollow(puck);
       this.shed = scene.add.particles(0, 0, 'fx-streak', {
