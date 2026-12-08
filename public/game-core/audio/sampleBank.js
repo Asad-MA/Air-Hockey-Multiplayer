@@ -48,6 +48,7 @@ export default class SampleBank {
     add(core, 'kick', V.kick); add(core, 'snare', V.snare); add(core, 'tom', V.tom);
     add(core, 'hatC', () => V.hat(false)); add(core, 'hatO', () => V.hat(true));
     add(core, 'crash', V.crash); add(core, 'beat', V.heartbeat);
+    add(core, 'goal:for', V.goalFor); add(core, 'goal:against', V.goalAgainst);
     TIER_POWER.forEach((p, tier) => {
       for (const v of [0, 1]) { add(core, `hp:${tier}:${v}`, () => V.hitPaddle(p)); add(core, `hw:${tier}:${v}`, () => V.hitWall(p)); }
       add(core, `zap:${tier}`, () => V.zap(p, 1));

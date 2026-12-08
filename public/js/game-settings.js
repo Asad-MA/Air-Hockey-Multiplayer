@@ -1,10 +1,10 @@
-import { getSettings, updateSettings, onSettingsChange } from '/game-core/utils/settings.js';
+import { getSettings, updateSettings, onSettingsChange, DEFAULT_AUDIO } from '/game-core/utils/settings.js';
 import {
   EFFECTS, EFFECT_LEVELS, QUALITY_LEVELS, QUALITY_LABELS, presetEffects,
 } from '/game-core/utils/fxQuality.js';
 
 /**
- * Game settings for the dashboard / settings pages. It edits exactly the same settings object the game uses
+ * Game settings card on the Settings page. It edits exactly the same settings object the game uses
  * (utils/settings.js, saved in localStorage), so changes apply to the next match immediately and to an open match
  * in another tab live. No data leaves the browser.
  */
@@ -80,7 +80,7 @@ function render(root) {
   // ── footer ──
   body.append(el('div', { class: 'gs-foot' },
     el('span', { class: 'gs-saved', text: 'Saved automatically on this device.' }),
-    el('button', { type: 'button', class: 'gs-btn', text: 'RESET TO DEFAULT', onclick: () => updateSettings({ preset: 'high', music: 0.5, sfx: 0.9, muted: false }) })));
+    el('button', { type: 'button', class: 'gs-btn', text: 'RESET TO DEFAULT', onclick: () => updateSettings({ preset: 'high', ...DEFAULT_AUDIO }) })));
 }
 
 function init() {

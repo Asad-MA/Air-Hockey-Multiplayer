@@ -261,3 +261,68 @@ export const hitWall = (power) => render(SR_FULL, 0.5, (ctx, out, h) => {
   const thg = ctx.createGain(); h.env(thg.gain, 0, 0.3 * power + 0.05, 0.002, 0.09); th.connect(thg).connect(out);
   buildZap(ctx, out, h, 0, 0.15 + power * 0.45, 1.25);
 }, { peak: 0.8 });
+
+/* ───────────────────────── goal sounds (sound effects, not music) ───────────────────────── */
+
+/**
+ * "GOAL!" for the player who scored: an impact, a stadium air-horn double blast, an electric zap burst and a crowd
+ * cheer that swells and fades. No notes, no melody - it reads as a sports goal, not as a musical stinger.
+ */
+export const goalFor = () => render(SR_FULL, 2.8, (ctx, out, h) => {
+  // impact
+  const boom = h.osc('sine', 120, 0, 1.2); boom.frequency.exponentialRampToValueAtTime(38, 0.8);
+  const bg = ctx.createGain(); h.env(bg.gain, 0, 0.95, 0.004, 0.9); boom.connect(bg).connect(out);
+
+  // air horn: stacked saws with an amplitude rasp, two blasts
+  const horn = (t0, len) => {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(0.4, t0 + 0.03);
+    g.gain.setValueAtTime(0.4, t0 + len - 0.06); g.gain.linearRampToValueAtTime(0.0001, t0 + len + 0.12);
+    const am = ctx.createGain(); am.gain.value = 0.78;
+    const lfo = h.osc('sine', 27, t0, len + 0.3); const lg = ctx.createGain(); lg.gain.value = 0.22; lfo.connect(lg).connect(am.gain);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1300; bp.Q.value = 0.7;
+    for (const [f, det] of [[415, -12], [415, 12], [520, -8], [520, 8], [830, 0]]) {
+      const o = h.osc('sawtooth', f, t0, len + 0.3); o.detune.value = det; o.connect(bp);
+    }
+    bp.connect(am).connect(g).connect(out);
+  };
+  horn(0.03, 0.62); horn(0.8, 0.6);
+
+  // electric zap burst on the impact
+  buildZap(ctx, out, h, 0, 1, 1);
+
+  // crowd cheer: two noise bands that swell, then fade
+  for (const [freq, q, peak] of [[1700, 0.6, 0.34], [750, 0.8, 0.26]]) {
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, 0.1); g.gain.linearRampToValueAtTime(peak, 1.0); g.gain.setValueAtTime(peak, 1.4); g.gain.linearRampToValueAtTime(0.0001, 2.7);
+    const trem = h.osc('sine', 7.5, 0, 2.8); const tg = ctx.createGain(); tg.gain.value = peak * 0.3; trem.connect(tg).connect(g.gain);
+    h.noiseSrc(0.1, 2.6).connect(bp).connect(g).connect(out);
+  }
+}, { peak: 0.92 });
+
+/**
+ * The opponent scored: a low buzzer, a dropping "womp", and a disappointed crowd groan. Short and heavy, no melody.
+ */
+export const goalAgainst = () => render(SR_FULL, 2.2, (ctx, out, h) => {
+  // buzzer: two close square waves beat against each other, filter closing
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 2;
+  lp.frequency.setValueAtTime(1500, 0); lp.frequency.exponentialRampToValueAtTime(260, 0.9);
+  const bz = ctx.createGain();
+  bz.gain.setValueAtTime(0.0001, 0); bz.gain.linearRampToValueAtTime(0.42, 0.015); bz.gain.setValueAtTime(0.42, 0.5); bz.gain.linearRampToValueAtTime(0.0001, 1.0);
+  for (const f of [104, 100, 208]) { const o = h.osc('square', f, 0, 1.1); o.frequency.exponentialRampToValueAtTime(f * 0.72, 0.9); o.connect(lp); }
+  lp.connect(bz).connect(out);
+
+  // womp: a heavy dropping sine
+  const w = h.osc('sine', 150, 0, 1); w.frequency.exponentialRampToValueAtTime(42, 0.7);
+  const wg = ctx.createGain(); h.env(wg.gain, 0, 0.9, 0.006, 0.8); w.connect(wg).connect(out);
+
+  // crowd groan: noise band sliding down
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.9;
+  bp.frequency.setValueAtTime(1000, 0.1); bp.frequency.exponentialRampToValueAtTime(320, 1.7);
+  const cg = ctx.createGain();
+  cg.gain.setValueAtTime(0.0001, 0.1); cg.gain.linearRampToValueAtTime(0.3, 0.5); cg.gain.linearRampToValueAtTime(0.0001, 1.9);
+  h.noiseSrc(0.1, 1.9).connect(bp).connect(cg).connect(out);
+
+  buildZap(ctx, out, h, 0.02, 0.5, 0.6);
+}, { peak: 0.9 });
