@@ -9,8 +9,10 @@ import PuckFx from '../components/puckFx.js';
 import ElectricAura from '../components/electricAura.js';
 import PaddleFx from '../components/paddleFx.js';
 import SettingsButton from '../components/settingsButton.js';
-import { onSettingsChange } from '../utils/settings.js';
+import { onSettingsChange, getEffect } from '../utils/settings.js';
 import AmbientField from '../components/ambientField.js';
+import SparkSystem from '../components/sparkSystem.js';
+import TrailLayer from '../components/trailLayer.js';
 import { getAudio } from '../audio/neonAudio.js';
 import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
@@ -105,7 +107,7 @@ class Game extends Phaser.Scene {
     this.createFx();
     this.settingsButton = new SettingsButton(this);
     // changing the effects quality in the settings panel rebuilds the particle layers live
-    this.offSettings = onSettingsChange((st, changed) => { if (changed.includes('quality')) this.createFx(); });
+    this.offSettings = onSettingsChange((st, changed) => { if (changed.includes('effects')) this.createFx(); });
 
     this.renderPlayer(this.players[0], 62, 26, true);
     this.renderPlayer(this.players[1], this.scale.width - 12, 26, false);
@@ -144,28 +146,76 @@ class Game extends Phaser.Scene {
     });
   }
 
-  /** (Re)builds every particle / electricity layer for the current quality level ('off' builds none). */
+  /** (Re)builds every particle / electricity layer from the per-effect settings (an effect that is OFF builds nothing). */
   createFx() {
     this.destroyFx();
     if (!fxEnabled()) return;
-    this.ambient = new AmbientField(this);
+    const on = (id) => getEffect(id).on;
+    this.ambient = on('board') ? new AmbientField(this) : null;
+    this.trails = on('trails') ? new TrailLayer(this, { depth: 1 }) : null;
+    this.sparkSystem = on('collision') ? new SparkSystem(this, () => this.bodies()) : null;
     this.aura = new ElectricAura(this, { depth: 2 });
-    this.puckFx = new PuckFx(this, this.puck, this.aura);
+    this.puckFx = new PuckFx(this, this.puck, { aura: this.aura, sparks: this.sparkSystem });
     this.paddleFx = {
       me: new PaddleFx(this, this.paddle, { color: COLORS.cyan, aura: this.aura }),
       opp: new PaddleFx(this, this.paddle2, { color: COLORS.magenta, aura: this.aura }),
     };
-    this.frameSparks = new FrameSparks(this);
+    this.frameSparks = on('wallSparks') || on('board') ? new FrameSparks(this) : null;
+    if (this.trails) {
+      // the puck drags a white-hot comet that cools to magenta; each paddle a ribbon in its own colour cooling to violet
+      this.trails.add(this.puck, { head: COLORS.electric, tail: COLORS.magenta, life: 0.34, width: 0.95, refSpeed: 650, hot: true });
+      this.trails.add(this.paddle, { head: COLORS.cyan, tail: COLORS.violet, life: 0.24, width: 0.7, refSpeed: 550 });
+      this.trails.add(this.paddle2, { head: COLORS.magenta, tail: COLORS.violet, life: 0.24, width: 0.7, refSpeed: 550 });
+    }
+    this.lastWallHit = {};
     if (this.phase === 'goal') this.puckFx.setActive(false);
   }
 
   destroyFx() {
     if (this.puckFx) this.puckFx.destroy();
     if (this.paddleFx) { this.paddleFx.me.destroy(); this.paddleFx.opp.destroy(); }
-    if (this.aura) this.aura.destroy();
-    if (this.ambient) this.ambient.destroy();
-    if (this.frameSparks) this.frameSparks.destroy();
-    this.puckFx = this.paddleFx = this.aura = this.ambient = this.frameSparks = null;
+    for (const k of ['aura', 'ambient', 'frameSparks', 'trails', 'sparkSystem']) if (this[k]) this[k].destroy();
+    this.puckFx = this.paddleFx = this.aura = this.ambient = this.frameSparks = this.trails = this.sparkSystem = null;
+  }
+
+  /** Circles (screen px) the collision sparks bounce off: the puck and both paddles. */
+  bodies() {
+    return [
+      { x: this.puck.x, y: this.puck.y, r: this.puck.displayWidth / 2 * 0.92 },
+      { x: this.paddle.x, y: this.paddle.y, r: this.paddle.displayWidth / 2 * 0.95 },
+      { x: this.paddle2.x, y: this.paddle2.y, r: this.paddle2.displayWidth / 2 * 0.95 },
+    ];
+  }
+
+  /**
+   * A paddle pressed against a table boundary while moving into it throws sparks, like the puck does.
+   * (The centre line is not a wall, so only the real outer walls count.)
+   */
+  checkPaddleWalls(dt) {
+    if (!this.shown || this.phase !== 'playing' || !this.prevShown) return;
+    const R = TABLE.PADDLE_R;
+    const now = this.time.now;
+    for (const [key, side, color] of [['me', 'host', COLORS.cyan], ['opp', 'guest', COLORS.magenta]]) {
+      const cur = this.shown[key]; const old = this.prevShown[key];
+      const b = paddleBounds(side);
+      const vx = (cur.x - old.x) / dt; const vy = (cur.y - old.y) / dt;
+      const hits = [];
+      if (cur.x - b.minX < 0.8 && vx < -120) hits.push(['L', TABLE.WALL, cur.y, 1, 0]);
+      if (b.maxX - cur.x < 0.8 && vx > 120) hits.push(['R', TABLE.W - TABLE.WALL, cur.y, -1, 0]);
+      if (side === 'host' && b.maxY - cur.y < 0.8 && vy > 120) hits.push(['B', cur.x, TABLE.H - TABLE.WALL, 0, -1]);
+      if (side === 'guest' && cur.y - b.minY < 0.8 && vy < -120) hits.push(['T', cur.x, TABLE.WALL, 0, 1]);
+      for (const [wall, x, y, nx, ny] of hits) {
+        const id = `${key}${wall}`;
+        if (now - (this.lastWallHit[id] || 0) < 160) continue;
+        this.lastWallHit[id] = now;
+        const speed = Math.hypot(vx, vy);
+        const power = clamp(speed / 900, 0.15, 1);
+        const p = this.toScreen(x, y);
+        if (this.frameSparks) this.frameSparks.hit(x, y, speed * 0.7);
+        if (this.sparkSystem) this.sparkSystem.burst(p.x, p.y, { color, power, dirX: nx, dirY: ny, spread: Math.PI * 0.9 });
+        this.audio.hitPaddleWall(speed, { pan: clamp(((x / TABLE.W) * 2 - 1) * 0.75, -0.75, 0.75) });
+      }
+    }
   }
 
   setScores(you, opp) {
@@ -271,8 +321,13 @@ class Game extends Phaser.Scene {
         this.fixedTick();
       }
     }
+    const before = this.shown;
     this.renderFrame(dt);
+    this.prevShown = before;
+    this.checkPaddleWalls(Math.max(dt, 0.001));
     if (this.frameSparks) this.frameSparks.update(delta);
+    if (this.trails) this.trails.update(delta);
+    if (this.sparkSystem) this.sparkSystem.update(delta);
     const p = this.sim.puck;
     const speed = this.phase === 'playing' ? Math.sqrt(p.vx * p.vx + p.vy * p.vy) : 0;
     if (this.puckFx) { this.puckFx.setSpeed(speed); this.puckFx.update(delta); }
@@ -467,12 +522,17 @@ class Game extends Phaser.Scene {
       const dOpp = (cur.opp.x - x) ** 2 + (cur.opp.y - y) ** 2;
       const mine = dMe <= dOpp;
       if (this.paddleFx) this.paddleFx[mine ? 'me' : 'opp'].pulse(power);
-      if (this.puckFx) this.puckFx.hit('p', p, s, mine ? COLORS.cyan : COLORS.magenta);
+      const pad = mine ? cur.me : cur.opp;
+      const len = Math.hypot(x - pad.x, y - pad.y) || 1;
+      if (this.puckFx) this.puckFx.hit('p', p, s, mine ? COLORS.cyan : COLORS.magenta, { x: (x - pad.x) / len, y: (y - pad.y) / len });
       this.audio.hitPaddle(s, { pan });
       if (power > 0.8 && shakeAllowed()) this.cameras.main.shake(90, 0.0025);
     } else {
       const color = y < TABLE.H / 2 ? COLORS.magenta : COLORS.cyan;   // the side's colour: opponent top, me bottom
-      if (this.puckFx) this.puckFx.hit('w', p, s, color);
+      const walls = [x - TABLE.WALL, TABLE.W - TABLE.WALL - x, y - TABLE.WALL, TABLE.H - TABLE.WALL - y];
+      const wi = walls.indexOf(Math.min(...walls));
+      const wn = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }][wi];      // inward normal of the wall that was hit
+      if (this.puckFx) this.puckFx.hit('w', p, s, color, wn);
       if (this.frameSparks) this.frameSparks.hit(x, y, s);          // electricity jumps along the wall that was hit
       this.audio.hitWall(s, { pan });
     }

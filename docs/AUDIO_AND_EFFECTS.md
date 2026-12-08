@@ -1,27 +1,36 @@
 # Audio & visual effects
 
-## Player settings
-The gear button (top-left of the lobby and the match) opens a panel with **visual effects** (OFF / NORMAL / HIGH / V.HIGH / ULTRA), **music** volume, **sound effects** volume and **mute** (also the `M` key). Settings apply live, persist in `localStorage` (`airhockey.settings.v1`) and live in `utils/settings.js`. Phones and "reduce motion" users default to NORMAL, everyone else to HIGH.
+## Player settings (game + dashboard)
+The same settings are editable in two places: the gear button in the lobby / match (tabs **EFFECTS** and **AUDIO**) and the **Game Settings** card on the dashboard and settings pages (`views/partials/game-settings.ejs`, `public/js/game-settings.js`). Both use `public/game-core/utils/settings.js` (saved in `localStorage` key `airhockey.settings.v2`), so a change on the dashboard reaches an open match live (`storage` event) and the next match immediately. Nothing leaves the browser.
 
-| Level | Particle scale | Notes |
-| --- | --- | --- |
-| OFF | none | No particles, no electricity, no screen shake (best performance) |
-| NORMAL | 0.75x | Light sparks, no screen shake |
-| HIGH | 1.3x | Full effects + screen shake |
-| V.HIGH | 2.1x | Dense particles, more lightning |
-| ULTRA | 3.2x | Maximum particles |
+* **Preset**: OFF / NORMAL / HIGH / V.HIGH / ULTRA sets every effect at once; a mixed setup shows as CUSTOM.
+* **Every effect has its own ON/OFF switch and level** (normal / high / very high / ultra):
 
-The mapping is in `utils/fxQuality.js`; the table effects are created by `GameScene.createFx()` and rebuilt when the level changes. The coin / lobby UI animations never drop below 0.3x because they carry information.
+| Effect | What it controls |
+| --- | --- |
+| Board particles | Floating motes + the ambient crackle on the table frame |
+| Collision particles | Bouncing sparks (with physics), radial lightning, shockwave rings, paddle punch |
+| Boundary sparks | Electricity on the walls when the puck or a paddle hits them |
+| Paddle & puck sparks | Rim particles and sparks shed while moving fast |
+| Trails | Ribbon trails behind the puck and both paddles |
+| Glow & arcs | Halos and crawling electric arcs |
+| Screen shake | Camera shake on hard hits and goals (never with "reduce motion") |
+
+* Levels scale particle counts, arc counts and trail segments (`utils/fxQuality.js`: 0.75x / 1.3x / 2.1x / 3.2x, with hard caps). Phones and "reduce motion" users start on NORMAL, everyone else on HIGH. Old saved settings are migrated.
+* The table effects are created in `GameScene.createFx()` and rebuilt on any change.
+
+## Effects
+* **Trails** (`components/trailLayer.js`): time-sampled positions, Catmull-Rom smoothed, tapered and fading ribbons; length follows speed. Puck = white-hot comet cooling to magenta; paddles = their colour cooling to violet.
+* **Collision sparks** (`components/sparkSystem.js`): pooled sparks with lifetime (0.4-1.2 s), drag, restitution 0.55 on the table walls (they leave through the goal mouths) and 0.5 off the puck and both paddles.
+* **Paddle vs boundary**: `GameScene.checkPaddleWalls()` throws wall electricity + sparks + a tick sound when a paddle is pressed into an outer wall while moving into it (the centre line is not a wall).
 
 ## Soundtrack (`audio/neonAudio.js`, `audio/musicTheory.js`)
-No audio files are shipped; everything is synthesised with Web Audio. The score is an electric / heavy-metal rock mix: two distorted rhythm guitars (hard-panned, palm-muted chugs + open power chords), a sharp lead guitar (pitch scoops, bends, delayed vibrato, pick noise, delay + reverb), a rock kit with double kick, bass guitar and a synth arp for the "electric" layer.
+Electric / heavy-metal rock: two hard-panned rhythm guitars (palm-muted chugs, open power chords, gallop riff), a sharp lead guitar (scoops, bends, vibrato, delay, harmonised when hot), rock kit with double kick and tom fills, bass guitar, and a synth arp as the "electric" layer.
 
-It follows the match:
+* **Performance**: nothing is synthesised live while you play. `audio/voices.js` renders every drum, guitar chord / lead note, bass, arp, pad and collision sound once into an `OfflineAudioContext` (off the main thread, 22.05 kHz for the guitar material); `audio/sampleBank.js` holds the buffers (core ready in well under a second, lead / arp notes stream in right after). Playing a note is one `BufferSource` + one `Gain`. The scheduler looks 0.4 s ahead and is driven by a Worker timer. Measured (headless Chromium, hot match with constant collisions): audio nodes created per second 501 -> 131, scheduler cost 0.56 ms -> 0.07 ms per tick, worst tick 18 ms -> 0.7 ms.
+* **Follows the match**: intensity from puck speed, score closeness and time left; layers enter in a fixed order; tempo 0.9x-1.18x; mood-specific chords and leads (winning / neutral / losing); collisions answered on the next 16th note.
+* **Shredding**: when the match is hot the lead rips a 16-note, 32nd-note run in the second half of bars 2 and 4 (every bar when blazing), and a run follows a goal you score (`shredRun`, `shredWindow`).
+* **Fades**: scenes cross-fade (0.3 s out, 1.4 s in); the last note of every 4-bar phrase has a long release with echoes that fade away; shred runs end on a ringing note; pad swells; the filter dips and reopens after a conceded goal.
+* One-shots (goal squeals, dive-bomb, countdown riser) use one small live guitar amp.
 
-* **Intensity (0..1)** is computed from puck speed, how close the score is, and the time left (`computeIntensity`). Layers fade in in a fixed order: pad -> kick -> hats -> bass -> rhythm guitars -> snare -> synth arp -> lead -> "drive" (double kick, gallop riff, fills, harmonised lead).
-* **Tempo** follows the heat: 0.9x the scene tempo when calm up to ~1.18x at full heat (`tempoFor`). Amp gain and the music filter open with the heat as well.
-* **Mood**: the same A-minor key but a different chord loop and lead melody when you are winning (lifting), neutral (driving) or losing (chromatic tension), switched on bar lines.
-* **Collisions are quantised to the beat**: a paddle hit answers on the next 16th note with an open power chord (+ tom / crash on hard hits), a wall hit with a palm-muted chug.
-* **One-shots**: riser + guitar squeal on the countdown, goal stingers (rising squeal / tritone dive-bomb), crash + chord on the next bar after a goal, muffled filter on pause or reconnect, victory and defeat themes, tension pulse in the last 15 seconds.
-
-Tests: `npm test` (`test/musicTheory.test.mjs`, `test/fxQuality.test.mjs`, `test/settings.test.mjs`).
+Tests: `npm test` (`musicTheory`, `fxQuality`, `settings`).
