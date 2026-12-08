@@ -23,6 +23,8 @@ const STEPS = 16;                    // 16th notes per bar
 const LOOKAHEAD = 0.4;               // seconds scheduled ahead: survives main-thread hiccups without gaps
 const TICK_MS = 30;
 const CONTROL_MS = 100;              // how often layer gains / filters are updated
+/** The score sits well under the effects: this trims the player's music volume so 100% is still a background level. */
+const MUSIC_TRIM = 0.5;
 const LAYER_GAIN = { pad: 0.42, kick: 0.9, hat: 0.3, snare: 0.75, bass: 0.6, rhythm: 0.6, arp: 0.2, lead: 0.55 };
 const KICK_SPARSE = [0, 8];
 const KICK_FLOOR = [0, 4, 8, 12];
@@ -87,7 +89,8 @@ class NeonAudio {
     this.musicMix = c.createGain();
     this.heatGain = c.createGain();          // the whole band gets a little louder as the match heats up
     this.sceneFade = c.createGain();         // fades the whole score in/out when the scene changes
-    this.musicMix.connect(this.heatGain).connect(this.sceneFade).connect(this.musicFilter).connect(this.musicBus).connect(this.master);
+    this.sfxDuck = c.createGain();           // the score dips under collision / goal sound effects so they always cut through
+    this.musicMix.connect(this.heatGain).connect(this.sceneFade).connect(this.sfxDuck).connect(this.musicFilter).connect(this.musicBus).connect(this.master);
     this.sfxBus.connect(this.master);
 
     // shared effects
@@ -160,7 +163,7 @@ class NeonAudio {
     if (!this.enabled) return;
     const t = this.ctx.currentTime;
     this.master.gain.setTargetAtTime(this.prefs.muted ? 0 : 1, t, 0.03);
-    this.musicBus.gain.setTargetAtTime(this.prefs.music, t, 0.05);
+    this.musicBus.gain.setTargetAtTime(this.prefs.music * MUSIC_TRIM, t, 0.05);
     this.sfxBus.gain.setTargetAtTime(this.prefs.sfx, t, 0.05);
   }
 
@@ -243,6 +246,7 @@ class NeonAudio {
     if (!this.canPlay() || !this.bank.coreReady || !this.gate('hp', 28)) return;
     const p = clamp(speed / 700, 0.15, 1);
     this.play(`hp:${tierFor(p)}:${Math.random() < 0.5 ? 0 : 1}`, this.ctx.currentTime, { to: this.sfxBus, pan, gain: 0.8 + 0.2 * p });
+    this.duckForSfx(0.7, 0.28);
     this.accent('p', p);          // the band answers on the next 16th
   }
 
@@ -251,7 +255,17 @@ class NeonAudio {
     if (!this.canPlay() || !this.bank.coreReady || !this.gate('hw', 28)) return;
     const p = clamp(speed / 700, 0.1, 1);
     this.play(`hw:${tierFor(p)}:${Math.random() < 0.5 ? 0 : 1}`, this.ctx.currentTime, { to: this.sfxBus, pan, gain: 0.75 + 0.25 * p });
+    this.duckForSfx(0.82, 0.2);
     this.accent('w', p);
+  }
+
+  /** Dip the score under a sound effect and let it come back (rate-limited, only ever deepens a dip that is already running). */
+  duckForSfx(depth, hold) {
+    if (!this.enabled) return;
+    const t = this.ctx.currentTime; const p = this.sfxDuck.gain;
+    p.cancelScheduledValues(t); p.setValueAtTime(Math.min(p.value, 1), t);
+    p.linearRampToValueAtTime(Math.min(p.value, depth), t + 0.015);
+    p.linearRampToValueAtTime(1, t + 0.015 + hold);
   }
 
   /** A paddle hit the boundary (sparks + the same tick, quieter). */
@@ -290,35 +304,17 @@ class NeonAudio {
     g.connect(this.gtr.sfx.input);
   }
 
-  /** Goal: a big surge. `mine` = the player scored. */
+  /**
+   * Goal: a real goal sound effect, not a musical stinger. Scoring = impact + stadium air-horn + electric zap + crowd cheer;
+   * conceding = low buzzer + dropping "womp" + crowd groan. The score just dips underneath it.
+   */
   goal(mine) {
-    if (!this.canPlay()) return;
-    const c = this.ctx; const t = c.currentTime;
-    const boom = this.osc('sine', 120, t, 1.2); boom.frequency.exponentialRampToValueAtTime(34, t + 0.9);
-    const bg = c.createGain(); this.env(bg.gain, t, 1, 0.004, 1.0);
-    boom.connect(bg);
-    // swoosh
-    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 2;
-    bp.frequency.setValueAtTime(400, t); bp.frequency.exponentialRampToValueAtTime(9000, t + 0.5);
-    const sg = c.createGain(); this.env(sg.gain, t, 0.45, 0.12, 0.6);
-    this.noiseSrc(t, 0.8).connect(bp).connect(sg);
-    const mix = c.createGain(); bg.connect(mix); sg.connect(mix);
-    this.sfxOut(mix, 0, 0.4);
-    for (let i = 0; i < 4; i++) this.zap(t + i * 0.09, 0.95 - i * 0.12, { pitch: mine ? 1 + i * 0.06 : 1 - i * 0.08, verb: 0.35 });
-    // stinger: up-arp when scoring, falling detuned saws when conceding
-    const notes = mine ? [69, 72, 76, 81, 84] : [64, 62, 59, 57, 52];
-    notes.forEach((m, i) => {
-      const at = t + 0.12 + i * 0.085;
-      for (const det of mine ? [0, 7] : [-9, 9]) {
-        const o = this.osc(mine ? 'sawtooth' : 'sawtooth', midiToHz(m), at, 0.5); o.detune.value = det;
-        const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = mine ? 4200 : 1500;
-        const g = c.createGain(); this.env(g.gain, at, mine ? 0.12 : 0.1, 0.008, mine ? 0.32 : 0.45);
-        o.connect(lp).connect(g); this.sfxOut(g, 0, 0.35);
-      }
-    });
-    if (mine) { this.sfxChord(t + 0.05, 45, 1.2, [0, 7, 12], 1); this.sfxGuitar(t + 0.15, midiToHz(76), midiToHz(88), 1.1, 1); }
-    else { this.sfxChord(t + 0.02, 40, 1.4, [0, 6, 12], 1); this.sfxGuitar(t + 0.1, midiToHz(69), midiToHz(30), 1.2, 0.9, false); }     // tritone + dive bomb
-    this.musicHit(mine ? 'goalFor' : 'goalAgainst');
+    if (!this.canPlay() || !this.bank.coreReady) return;
+    const t = this.ctx.currentTime;
+    this.play(mine ? 'goal:for' : 'goal:against', t, { to: this.sfxBus, gain: 1 });
+    this.play(mine ? 'goal:for' : 'goal:against', t, { to: this.sfxVerb, gain: 0.35 });
+    this.duckForSfx(mine ? 0.28 : 0.35, mine ? 1.6 : 1.3);
+    if (!mine) this.musicHit('goalAgainst');
   }
 
   countdownTick(last = false) {
@@ -586,15 +582,11 @@ class NeonAudio {
     p.linearRampToValueAtTime(1, t + sec + 0.3);
   }
 
-  /** Dip the score under a stinger and fall back in. */
+  /** After a conceded goal the filter dips and slowly reopens (a short, soft change; the goal sound itself is a sound effect). */
   musicHit(kind) {
-    if (!this.enabled) return;
-    const t = this.ctx.currentTime; const p = this.musicMix.gain;
-    p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(0.18, t + 0.04); p.linearRampToValueAtTime(1, t + (kind === 'goalFor' ? 1.8 : 2.6));
-    const f = this.musicFilter.frequency;      // conceding: the filter dips and slowly reopens
-    if (kind === 'goalAgainst') { this.filterBusyUntil = t + 3; f.cancelScheduledValues(t); f.setValueAtTime(700, t); f.exponentialRampToValueAtTime(18000, t + 3); }
-    this.pendingCrash = true;                  // the band re-enters with a crash + power chord on the next bar line
-    if (kind === 'goalFor') this.pendingShred = true;     // ...and rips a shred run when you score
+    if (!this.enabled || kind !== 'goalAgainst') return;
+    const t = this.ctx.currentTime; const f = this.musicFilter.frequency;
+    this.filterBusyUntil = t + 2.5; f.cancelScheduledValues(t); f.setValueAtTime(900, t); f.exponentialRampToValueAtTime(18000, t + 2.5);
   }
 
   /* ───────────────────────── scheduler ───────────────────────── */

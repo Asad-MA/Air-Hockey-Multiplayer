@@ -1,7 +1,7 @@
 # Audio & visual effects
 
-## Player settings (game + dashboard)
-The same settings are editable in two places: the gear button in the lobby / match (tabs **EFFECTS** and **AUDIO**) and the **Game Settings** card on the dashboard and settings pages (`views/partials/game-settings.ejs`, `public/js/game-settings.js`). Both use `public/game-core/utils/settings.js` (saved in `localStorage` key `airhockey.settings.v2`), so a change on the dashboard reaches an open match live (`storage` event) and the next match immediately. Nothing leaves the browser.
+## Player settings (game + Settings page)
+The same settings are editable in two places: the gear button in the lobby / match (tabs **EFFECTS** and **AUDIO**) and the **Game Settings** card on the existing **Settings** page (`views/pages/settings.ejs` includes `views/partials/game-settings.ejs`, driven by `public/js/game-settings.js`). Both use `public/game-core/utils/settings.js` (saved in `localStorage` key `airhockey.settings.v2`), so a change on the Settings page reaches an open match live (`storage` event) and the next match immediately. Nothing leaves the browser.
 
 * **Preset**: OFF / NORMAL / HIGH / V.HIGH / ULTRA sets every effect at once; a mixed setup shows as CUSTOM.
 * **Every effect has its own ON/OFF switch and level** (normal / high / very high / ultra):
@@ -31,6 +31,8 @@ Electric / heavy-metal rock: two hard-panned rhythm guitars (palm-muted chugs, o
 * **Follows the match**: intensity from puck speed, score closeness and time left; layers enter in a fixed order; tempo 0.9x-1.18x; mood-specific chords and leads (winning / neutral / losing); collisions answered on the next 16th note.
 * **Shredding**: when the match is hot the lead rips a 16-note, 32nd-note run in the second half of bars 2 and 4 (every bar when blazing), and a run follows a goal you score (`shredRun`, `shredWindow`).
 * **Fades**: scenes cross-fade (0.3 s out, 1.4 s in); the last note of every 4-bar phrase has a long release with echoes that fade away; shred runs end on a ringing note; pad swells; the filter dips and reopens after a conceded goal.
-* One-shots (goal squeals, dive-bomb, countdown riser) use one small live guitar amp.
+* **Mix**: the score is a background layer. The player's music volume is trimmed (`MUSIC_TRIM`, default 40% x 0.5) and the score ducks under collision and goal sound effects (`duckForSfx`), so effects always sit on top. Measured in a hot match: music RMS ~0.06 against effect peaks ~0.8.
+* **Goal sounds are sound effects, not music** (`voices.goalFor` / `goalAgainst`, pre-rendered): scoring = impact + stadium air-horn double blast + electric zap + crowd cheer; conceding = low buzzer + dropping "womp" + crowd groan. No notes or melody; the music only dips underneath (and the filter softly dips after a conceded goal).
+* One-shots (countdown riser, win / lose stingers) use one small live guitar amp.
 
 Tests: `npm test` (`musicTheory`, `fxQuality`, `settings`).

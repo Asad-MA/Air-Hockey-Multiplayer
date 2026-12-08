@@ -13,6 +13,9 @@ const OLD_KEYS = ['airhockey.settings.v1', 'airhockey.audio.v1'];
 const listeners = new Set();
 let state = null;
 
+/** Defaults for the audio part (music sits well under the effects by default). */
+export const DEFAULT_AUDIO = Object.freeze({ music: 0.4, sfx: 0.9, muted: false });
+
 const clamp01 = (v, d) => (typeof v === 'number' && isFinite(v) ? Math.min(1, Math.max(0, v)) : d);
 
 const env = () => {
@@ -26,7 +29,7 @@ const readJSON = (key) => { try { return JSON.parse(localStorage.getItem(key) ||
 
 function load() {
   const defPreset = defaultQuality(env());
-  const d = { music: 0.5, sfx: 0.9, muted: false, effects: presetEffects(defPreset) };
+  const d = { ...DEFAULT_AUDIO, effects: presetEffects(defPreset) };
   const v2 = readJSON(KEY);
   const old = !v2 && (readJSON(OLD_KEYS[0]) || readJSON(OLD_KEYS[1]));
   const saved = v2 || old || {};

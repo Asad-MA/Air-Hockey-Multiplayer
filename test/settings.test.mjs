@@ -9,12 +9,12 @@ globalThis.window = { matchMedia: () => ({ matches: false }) };
 const fresh = (n) => import(`../public/game-core/utils/settings.js?case=${n}`);
 const KEY = 'airhockey.settings.v2';
 
-test('defaults: every effect on at HIGH on desktop, music 50%, sfx 90%, not muted', async () => {
+test('defaults: every effect on at HIGH on desktop, music 40%, sfx 90%, not muted', async () => {
   store.clear();
   const { getSettings, getEffect } = await fresh('defaults');
   const s = getSettings();
   assert.equal(s.preset, 'high');
-  assert.equal(s.music, 0.5); assert.equal(s.sfx, 0.9); assert.equal(s.muted, false);
+  assert.equal(s.music, 0.4); assert.equal(s.sfx, 0.9); assert.equal(s.muted, false);
   for (const e of Object.values(s.effects)) assert.deepEqual(e, { on: true, level: 'high' });
   assert.equal(getEffect('trails').scale, 1.3);
 });
