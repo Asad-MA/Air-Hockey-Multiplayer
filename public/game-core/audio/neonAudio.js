@@ -1,6 +1,7 @@
 import {
-  midiToHz, layerLevels, computeIntensity, isDanger, moodFor, smoothTo, PROGRESSIONS, LEAD_MOTIFS, SCENES,
+  midiToHz, layerLevels, computeIntensity, isDanger, moodFor, smoothTo, tempoFor, PROGRESSIONS, LEAD_MOTIFS, SCENES,
 } from './musicTheory.js';
+import { getSettings, updateSettings, onSettingsChange } from '../utils/settings.js';
 
 /**
  * Neon audio engine: every sound is synthesised with Web Audio, so there are no audio files to
@@ -16,10 +17,13 @@ import {
  * no-op while audio is unavailable/locked, so callers never need to guard.
  */
 
-const STORE_KEY = 'airhockey.audio.v1';
 const STEPS = 16;                    // 16th notes per bar
 const LOOKAHEAD = 0.18;              // seconds scheduled ahead
 const TICK_MS = 25;
+const KICK_SPARSE = [0, 8];
+const KICK_FLOOR = [0, 4, 8, 12];
+const KICK_DOUBLE = [0, 2, 3, 4, 6, 8, 10, 11, 12, 14];      // double-bass pattern for the hottest moments
+const GALLOP = [0, 1, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15];     // palm-muted gallop riff
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -29,7 +33,10 @@ class NeonAudio {
     this.sm = soundManager;
     this.ctx = (soundManager && soundManager.context) || null;
     this.enabled = !!(this.ctx && this.ctx.createGain);
-    this.prefs = this.loadPrefs();
+    this.prefs = getSettings();
+    this.accents = [];
+    this.pendingCrash = false;
+    this.gtrInputs = [];
     this.sceneName = 'off';
     this.mood = 'neutral';
     this.intensity = 0;
@@ -44,6 +51,7 @@ class NeonAudio {
     if (!this.enabled) return;
 
     this.build();
+    this.offSettings = onSettingsChange(() => { this.applyVolumes(); this.listeners.forEach((fn) => fn(this)); });
     this.timer = setInterval(() => this.tick(), TICK_MS);
     // Keyboard shortcut: M toggles sound everywhere.
     this.onKey = (e) => { if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test((e.target && e.target.tagName) || '')) this.toggleMute(); };
@@ -70,7 +78,8 @@ class NeonAudio {
     this.musicFilter = c.createBiquadFilter();
     this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 18000; this.musicFilter.Q.value = 0.5;
     this.musicMix = c.createGain();
-    this.musicMix.connect(this.musicFilter).connect(this.musicBus).connect(this.master);
+    this.heatGain = c.createGain();          // the whole band gets a little louder as the match heats up
+    this.musicMix.connect(this.heatGain).connect(this.musicFilter).connect(this.musicBus).connect(this.master);
     this.sfxBus.connect(this.master);
 
     // shared effects
@@ -93,11 +102,12 @@ class NeonAudio {
     // music layers: layerGain -> (tonal layers pass through the sidechain "duck") -> mix
     this.duck = c.createGain(); this.duck.connect(this.musicMix);
     this.layers = {};
-    for (const name of ['pad', 'kick', 'hat', 'bass', 'arp', 'clap', 'lead', 'drive']) {
+    for (const name of ['pad', 'kick', 'hat', 'snare', 'bass', 'rhythm', 'arp', 'lead']) {
       const g = c.createGain(); g.gain.value = 0;
-      g.connect(['pad', 'bass', 'arp', 'lead'].includes(name) ? this.duck : this.musicMix);
+      g.connect(['pad', 'arp'].includes(name) ? this.duck : this.musicMix);      // only the synths pump with the kick; guitars stay solid
       this.layers[name] = g;
     }
+    this.buildGuitars();
 
     // shared noise + crackle buffers
     this.noise = this.makeNoise(1.5);
@@ -137,13 +147,6 @@ class NeonAudio {
 
   /* ───────────────────────── prefs / state ───────────────────────── */
 
-  loadPrefs() {
-    const d = { muted: false, music: 0.5, sfx: 0.9 };
-    try { return { ...d, ...JSON.parse(localStorage.getItem(STORE_KEY) || '{}') }; } catch (e) { return d; }
-  }
-
-  savePrefs() { try { localStorage.setItem(STORE_KEY, JSON.stringify(this.prefs)); } catch (e) { /* private mode */ } }
-
   applyVolumes() {
     if (!this.enabled) return;
     const t = this.ctx.currentTime;
@@ -158,17 +161,12 @@ class NeonAudio {
   get unlocked() { return this.enabled && this.ctx.state === 'running'; }
 
   toggleMute() {
-    this.prefs.muted = !this.prefs.muted;
-    this.savePrefs();
-    this.applyVolumes();
-    if (!this.prefs.muted) this.nextTime = 0;     // resync the scheduler
-    this.listeners.forEach((fn) => fn(this));
+    updateSettings({ muted: !this.prefs.muted });       // listeners (below) re-apply volumes and notify the UI
+    if (!this.prefs.muted) this.nextTime = 0;           // resync the scheduler
   }
 
   setVolumes({ music, sfx } = {}) {
-    if (music != null) this.prefs.music = clamp(music, 0, 1);
-    if (sfx != null) this.prefs.sfx = clamp(sfx, 0, 1);
-    this.savePrefs(); this.applyVolumes();
+    updateSettings({ ...(music != null ? { music } : {}), ...(sfx != null ? { sfx } : {}) });
   }
 
   /** UI hook: called when mute / unlock state changes. Returns an unsubscribe function. */
@@ -262,6 +260,7 @@ class NeonAudio {
     const mix = c.createGain(); [tg, pg, pg2, kg].forEach((n) => n.connect(mix));
     this.sfxOut(mix, pan, 0.15);
     this.zap(t, 0.3 + p * 0.6, { pan, pitch: 1 });
+    this.accent('p', p);          // the band answers on the next 16th
   }
 
   /** Puck vs wall: bright electric tick, a little lighter than a paddle hit. */
@@ -278,6 +277,36 @@ class NeonAudio {
     const mix = c.createGain(); g.connect(mix); thg.connect(mix);
     this.sfxOut(mix, pan, 0.1);
     this.zap(t, 0.15 + p * 0.45, { pan, pitch: 1.25, verb: 0.1 });
+    this.accent('w', p);
+  }
+
+  /** One-shot lead-guitar glide through the SFX amp (squeals, dive bombs). */
+  sfxGuitar(t, f0, f1, dur, vel = 0.9, vibrato = true) {
+    const c = this.ctx;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.3 * vel, t + 0.01);
+    g.gain.setValueAtTime(0.25 * vel, t + dur * 0.75); g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.1);
+    let vib = null;
+    if (vibrato) { vib = this.osc('sine', 5.8, t, dur + 0.2); const vg = c.createGain(); vg.gain.setValueAtTime(0, t); vg.gain.setValueAtTime(0, t + dur * 0.4); vg.gain.linearRampToValueAtTime(30, t + dur * 0.8); vib.connect(vg); vib.vg = vg; }
+    for (const det of [-5, 5]) {
+      const o = this.osc('sawtooth', f0, t, dur + 0.2); o.detune.value = det;
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur * 0.55);
+      if (vib) vib.vg.connect(o.detune);
+      o.connect(g);
+    }
+    g.connect(this.gtr.sfx.input);
+  }
+
+  /** One-shot power chord through the SFX amp. `intervals` lets the loss sting use a tritone. */
+  sfxChord(t, root, dur, intervals = [0, 7, 12], vel = 1) {
+    const c = this.ctx;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.3 * vel, t + 0.005);
+    g.gain.setValueAtTime(0.22 * vel, t + dur * 0.6); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+    for (const i of intervals) for (const det of [-7, 7]) {
+      const o = this.osc('sawtooth', midiToHz(root + i), t, dur + 0.1); o.detune.value = det; o.connect(g);
+    }
+    g.connect(this.gtr.sfx.input);
   }
 
   /** Goal: a big surge. `mine` = the player scored. */
@@ -306,6 +335,8 @@ class NeonAudio {
         o.connect(lp).connect(g); this.sfxOut(g, 0, 0.35);
       }
     });
+    if (mine) { this.sfxChord(t + 0.05, 45, 1.2, [0, 7, 12], 1); this.sfxGuitar(t + 0.15, midiToHz(76), midiToHz(88), 1.1, 1); }
+    else { this.sfxChord(t + 0.02, 40, 1.4, [0, 6, 12], 1); this.sfxGuitar(t + 0.1, midiToHz(69), midiToHz(30), 1.2, 0.9, false); }     // tritone + dive bomb
     this.musicHit(mine ? 'goalFor' : 'goalAgainst');
   }
 
@@ -331,6 +362,7 @@ class NeonAudio {
     });
     this.impact(t);
     this.zap(t, 1);
+    this.sfxChord(t, 45, 1.0, [0, 7, 12], 1);
   }
 
   impact(t) {
@@ -384,6 +416,7 @@ class NeonAudio {
       }
     });
     this.impact(t + 0.5); this.zap(t + 0.5, 1); this.zap(t + 0.62, 0.7, { pitch: 1.5 });
+    this.sfxChord(t + 0.5, 48, 1.6, [0, 7, 12], 1); this.sfxGuitar(t + 0.55, midiToHz(81), midiToHz(88), 1.2, 0.9);
   }
 
   lose() {
@@ -398,6 +431,7 @@ class NeonAudio {
       }
     });
     this.zap(t, 0.5, { pitch: 0.6 });
+    this.sfxChord(t, 38, 1.8, [0, 6, 12], 0.9);
   }
 
   pauseSfx(on) {
@@ -414,6 +448,7 @@ class NeonAudio {
   setScene(name) {
     if (name === this.sceneName) return;
     this.sceneName = name;
+    this.accents.length = 0;
     if (name === 'off') { this.targetIntensity = 0; return; }
     const s = SCENES[name];
     this.mood = s.mood;
@@ -422,9 +457,10 @@ class NeonAudio {
     this.nextTime = 0;                 // start the new scene on the next bar
     this.step = 0; this.bar = 0;
     this.paused = false;
+    this.danger = false;
   }
 
-  /** Feed the situation; the engine smooths and maps it to layers/mood. */
+  /** Feed the situation; the engine smooths and maps it to layers, tempo and mood. */
   setSituation(s) {
     if (this.sceneName !== 'match') return;
     this.mood = moodFor((s.myScore || 0) - (s.oppScore || 0));
@@ -434,7 +470,7 @@ class NeonAudio {
 
   setIntensity(v) { if (this.sceneName !== 'off') this.targetIntensity = clamp(v, 0, 1); }
 
-  /** Pause / reconnect: music collapses into a muffled pad. */
+  /** Pause / reconnect: the band drops out and the rest is a muffled pad. */
   setPaused(on) {
     if (this.paused === on) return;
     this.paused = on;
@@ -442,20 +478,32 @@ class NeonAudio {
     this.pauseSfx(on);
   }
 
-  /** Riser: noise + saw sweep building over `sec`, ends on the beat the countdown hits "Go". */
+  /**
+   * A collision happened: the band answers on the next 16th note (so it stays in time with the music).
+   * 'p' = puck hit a paddle -> open power-chord stab (+ tom / crash on hard hits); 'w' = wall -> palm-muted chug.
+   */
+  accent(kind, power) {
+    if (this.sceneName !== 'match' || this.paused || !this.canPlay()) return;
+    if (this.accents.length < 6) this.accents.push({ kind, power: clamp(power, 0, 1), at: performance.now() });
+  }
+
+  /** Riser: noise + saw sweep + a rising guitar squeal building over `sec`, ending on the beat the countdown hits "Go". */
   riser(sec = 3) {
     if (!this.canPlay()) return;
     const c = this.ctx; const t = c.currentTime;
     const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 4;
     bp.frequency.setValueAtTime(250, t); bp.frequency.exponentialRampToValueAtTime(9000, t + sec);
-    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.42, t + sec); g.gain.linearRampToValueAtTime(0, t + sec + 0.04);
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + sec); g.gain.linearRampToValueAtTime(0, t + sec + 0.04);
     this.noiseSrc(t, sec + 0.1).connect(bp).connect(g);
     const o = this.osc('sawtooth', 110, t, sec + 0.1); o.frequency.exponentialRampToValueAtTime(1100, t + sec);
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(400, t); lp.frequency.exponentialRampToValueAtTime(5000, t + sec);
-    const og = c.createGain(); og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.14, t + sec); og.gain.linearRampToValueAtTime(0, t + sec + 0.04);
+    const og = c.createGain(); og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.12, t + sec); og.gain.linearRampToValueAtTime(0, t + sec + 0.04);
     o.connect(lp).connect(og);
     const mix = c.createGain(); g.connect(mix); og.connect(mix); this.sfxOut(mix, 0, 0.25);
-    // the score thins out under the riser
+    // feedback squeal sweeping up through the lead amp
+    const sq = this.osc('sawtooth', midiToHz(64), t, sec + 0.1); sq.frequency.exponentialRampToValueAtTime(midiToHz(88), t + sec);
+    const sg = c.createGain(); sg.gain.setValueAtTime(0.0001, t); sg.gain.exponentialRampToValueAtTime(0.5, t + sec * 0.9); sg.gain.linearRampToValueAtTime(0, t + sec + 0.04);
+    sq.connect(sg).connect(this.gtr.sfx.input);
     this.musicDuckTo(0.35, sec);
   }
 
@@ -471,9 +519,9 @@ class NeonAudio {
     if (!this.enabled) return;
     const t = this.ctx.currentTime; const p = this.musicMix.gain;
     p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(0.18, t + 0.04); p.linearRampToValueAtTime(1, t + (kind === 'goalFor' ? 1.8 : 2.6));
-    // conceding a goal: the filter dips and slowly reopens
-    const f = this.musicFilter.frequency;
+    const f = this.musicFilter.frequency;      // conceding: the filter dips and slowly reopens
     if (kind === 'goalAgainst') { this.filterBusyUntil = t + 3; f.cancelScheduledValues(t); f.setValueAtTime(700, t); f.exponentialRampToValueAtTime(18000, t + 3); }
+    this.pendingCrash = true;                  // the band re-enters with a crash + power chord on the next bar line
   }
 
   /* ───────────────────────── scheduler ───────────────────────── */
@@ -485,16 +533,22 @@ class NeonAudio {
     if (c.state !== 'running') return;
 
     const scene = SCENES[this.sceneName];
-    this.intensity = smoothTo(this.intensity, this.targetIntensity, dt, this.targetIntensity > this.intensity ? 0.9 : 1.8);
+    this.intensity = smoothTo(this.intensity, this.targetIntensity, dt, this.paused ? 0.3 : this.targetIntensity > this.intensity ? 0.9 : 1.8);
 
-    // layers + filter follow the (smoothed) intensity
+    // layers follow the (smoothed) intensity
     const t = c.currentTime;
     const lv = layerLevels(scene ? this.intensity : 0);
+    if (this.sceneName === 'defeat') { lv.rhythm = Math.max(lv.rhythm, 0.5); lv.lead = Math.max(lv.lead, 0.45); }   // slow, doomy guitars
     const master = scene ? 1 : 0;
-    const base = { pad: 0.5, kick: 0.9, hat: 0.35, bass: 0.7, arp: 0.32, clap: 0.55, lead: 0.34, drive: 0.7 };
+    const base = { pad: 0.42, kick: 0.9, hat: 0.3, snare: 0.75, bass: 0.6, rhythm: 0.6, arp: 0.2, lead: 0.55 };
     for (const k of Object.keys(this.layers)) this.layers[k].gain.setTargetAtTime(lv[k] * base[k] * master, t, 0.12);
+
+    this.heatGain.gain.setTargetAtTime(0.72 + 0.28 * this.intensity, t, 0.3);
+    // amps get hotter with the heat of the match
+    const drive = 0.5 + 0.5 * this.intensity;
+    for (const input of this.gtrInputs) input.gain.setTargetAtTime(drive, t, 0.2);
+
     if (!this.paused) {
-      // (the goal-against dip owns the filter for a few seconds, so only set it when idle)
       const cut = 900 + (scene ? scene.brightness : 0.5) * 17000 * (0.35 + 0.65 * this.intensity);
       if (!this.filterBusyUntil || t > this.filterBusyUntil) this.musicFilter.frequency.setTargetAtTime(Math.min(18000, cut), t, 0.3);
     } else {
@@ -503,7 +557,8 @@ class NeonAudio {
 
     if (!scene || this.prefs.muted) { this.nextTime = 0; return; }
     if (!this.nextTime || this.nextTime < t - 0.4) this.nextTime = t + 0.06;
-    const stepDur = 60 / scene.bpm / 4;
+    // the tempo breathes with the match: faster puck / closer score / less time => faster band
+    const stepDur = 60 / tempoFor(scene.bpm, this.intensity) / 4;
     this.delay.delayTime.setTargetAtTime(stepDur * 3, t, 0.1);
     while (this.nextTime < t + LOOKAHEAD) {
       this.scheduleStep(this.step, this.bar, this.nextTime, stepDur, lv);
@@ -513,65 +568,213 @@ class NeonAudio {
   }
 
   scheduleStep(step, bar, t, dur, lv) {
-    // the harmony follows the mood, switching only on a bar line
-    if (step === 0) this.activeMood = this.mood;
+    if (step === 0) this.activeMood = this.mood;          // harmony changes only on a bar line
     const mood = this.activeMood || this.mood;
     const prog = PROGRESSIONS[mood] || PROGRESSIONS.neutral;
     const ch = prog[bar % 4];
-    const high = lv.lead > 0.3;
+    const defeat = this.sceneName === 'defeat';
+    const gallop = lv.drive > 0.3;
+    const fillBar = bar % 4 === 3;
 
-    /* pad: one chord per bar */
+    /* synth pad: one chord per bar */
     if (step === 0 && lv.pad > 0.01) this.padChord(ch, t, dur * STEPS);
 
-    /* kick (+ sidechain duck on tonal layers) */
-    const kickOn = lv.kick > 0.05 && (this.intensity >= 0.28 ? step % 4 === 0 : step % 8 === 0);
-    if (kickOn) {
-      this.kickDrum(t);
-      const dg = this.duck.gain; dg.cancelScheduledValues(t); dg.setValueAtTime(0.45, t); dg.linearRampToValueAtTime(1, t + dur * 3.2);
+    /* bar-line events: crash on the first bar of the loop, or after a goal */
+    if (step === 0 && (this.pendingCrash || (bar % 4 === 0 && lv.snare > 0.3))) {
+      this.crash(t, this.pendingCrash ? 1 : 0.7);
+      if (this.pendingCrash && lv.rhythm > 0.2) this.gtrChord(ch, t, dur * 6, { open: true, vel: 1 });
+      this.pendingCrash = false;
+    }
+
+    /* kick (+ sidechain duck on the synth layers) */
+    const kickSteps = gallop ? KICK_DOUBLE : this.intensity >= 0.28 ? KICK_FLOOR : KICK_SPARSE;
+    if (!defeat && lv.kick > 0.05 && kickSteps.includes(step)) {
+      this.kickDrum(t, step % 4 === 0 ? 1 : 0.7);
+      if (step % 4 === 0) { const dg = this.duck.gain; dg.cancelScheduledValues(t); dg.setValueAtTime(0.55, t); dg.linearRampToValueAtTime(1, t + dur * 3); }
     }
 
     /* hats */
-    if (lv.hat > 0.05) {
+    if (!defeat && lv.hat > 0.05) {
       const off = step % 4 === 2;
-      const sixteenth = lv.clap > 0.3 && step % 2 === 1;
-      if (off || sixteenth) this.hatTick(t, off ? 1 : 0.45, off && step === 14 && lv.drive > 0.3);
+      const sixteenth = lv.snare > 0.3 && step % 2 === 1;
+      if (off || sixteenth) this.hatTick(t, off ? 1 : 0.45, off && step === 14 && gallop);
     }
 
-    /* clap on 2 and 4, snare roll in the last beat of every 4th bar when things are really hot */
-    if (lv.clap > 0.05 && (step === 4 || step === 12)) this.clap(t);
-    if (lv.drive > 0.3 && bar % 4 === 3 && step >= 12) this.clap(t, 0.35 + (step - 12) * 0.2);
+    /* snare backbeat; every 4th bar a tom + snare fill rolls into the next loop when it is hot */
+    if (!defeat && lv.snare > 0.05) {
+      if (fillBar && lv.snare > 0.3 && step >= 12) {
+        const toms = [200, 160, 125, 95];
+        if (step === 12) this.snare(t, 0.9);
+        else this.tom(t, toms[step - 12], 0.9);
+      } else if (step === 4 || step === 12) this.snare(t, 1);
+      else if (gallop && step === 15) this.snare(t, 0.35);
+    }
 
-    /* bass: rolling 8ths, 16ths under "drive" */
-    if (lv.bass > 0.05) {
+    /* bass guitar: rolling 8ths, 16ths in the gallop */
+    if (!defeat && lv.bass > 0.05) {
       const eighth = step % 2 === 0;
-      const sixteenth = lv.drive > 0.3 && !eighth;
-      if (eighth || sixteenth) {
-        const up = (step === 6 || step === 14) ? 12 : 0;
-        this.bassNote(midiToHz(ch.root + up), t, dur * (sixteenth ? 0.8 : 1.7), lv.drive);
+      const sixteenth = gallop && !eighth;
+      if (eighth || sixteenth) this.bassNote(midiToHz(ch.root + ((step === 6 || step === 14) ? 12 : 0)), t, dur * (sixteenth ? 0.8 : 1.7), lv.drive);
+    }
+
+    /* rhythm guitars: palm-muted chug + open power chords; a gallop under the double kick when it is hot */
+    if (lv.rhythm > 0.05) {
+      if (defeat) {
+        if (step === 0) this.gtrChord(ch, t, dur * 15, { open: true, vel: 0.8 });
+      } else if (gallop) {
+        const openHit = step === 0 || step === 8 || (fillBar && step === 12);
+        if (openHit) this.gtrChord(ch, t, dur * 2, { open: true, vel: 1 });
+        else if (GALLOP.includes(step)) this.gtrChord(ch, t, dur * 0.85, { open: false, vel: 0.75 });
+      } else {
+        const openHit = step === 0 || step === 10;
+        if (openHit) this.gtrChord(ch, t, dur * (step === 0 ? 4 : 3), { open: true, vel: 0.95 });
+        else if (step % 2 === 0) this.gtrChord(ch, t, dur * 1.1, { open: false, vel: 0.7 });
       }
     }
 
-    /* arp: chord tones, two octaves; every 16th once the score is hot, otherwise on the 8ths */
-    if (lv.arp > 0.05 && (lv.clap > 0.3 || step % 2 === 0)) {
+    /* synth arp: the electric layer, tucked behind the guitars */
+    if (!defeat && lv.arp > 0.05 && (lv.snare > 0.3 || step % 2 === 0)) {
       const seq = [0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1, 2, 3];
       const i = seq[step];
-      const tone = ch.tones[i % 3] + 12 * Math.floor(i / 3);
-      this.arpNote(midiToHz(ch.root + 24 + tone), t, dur * 1.4);
+      this.arpNote(midiToHz(ch.root + 24 + ch.tones[i % 3] + 12 * Math.floor(i / 3)), t, dur * 1.4);
     }
 
-    /* lead motif */
+    /* lead guitar: the motif for the current mood; octave + fifth stacked on top when it is really hot */
     if (lv.lead > 0.05) {
       const motif = (LEAD_MOTIFS[mood] || LEAD_MOTIFS.neutral)[bar % 4];
-      for (const [s, note, len] of motif) if (s === step) this.leadNote(midiToHz(note), t, dur * len);
+      for (const [s, note, len, flag] of motif) {
+        if (s !== step) continue;
+        const f = midiToHz(note); const d = dur * len;
+        this.leadGuitar(f, t, d, flag, 1, this.gtr.lead);
+        if (gallop) this.leadGuitar(f * 2, t, d, flag, 0.5, this.gtr.lead);
+        if (lv.drive > 0.7) this.leadGuitar(f * 1.5, t, d, flag, 0.45, this.gtr.lead);
+      }
     }
 
-    /* tension pulse for match point / final seconds */
-    if (this.danger && (step === 0 || step === 3) && this.sceneName === 'match') this.heartbeat(t, step === 0 ? 1 : 0.7);
-    if (high && step === 0 && bar % 4 === 0) this.cymbal(t);
+    /* the band answers collisions on the beat */
+    if (this.accents.length) this.playAccents(ch, t, dur, lv);
 
+    /* tension pulse for the closing seconds */
+    if (this.danger && (step === 0 || step === 3) && this.sceneName === 'match') this.heartbeat(t, step === 0 ? 1 : 0.7);
+  }
+
+  playAccents(ch, t, dur, lv) {
+    const now = performance.now();
+    const list = this.accents.splice(0).filter((a) => now - a.at < 450);
+    let paddle = -1; let wall = -1;
+    for (const a of list) { if (a.kind === 'p') paddle = Math.max(paddle, a.power); else wall = Math.max(wall, a.power); }
+    if (lv.rhythm < 0.25) return;
+    if (paddle >= 0) {
+      this.gtrChord(ch, t, dur * 2.5, { open: true, vel: 0.6 + 0.4 * paddle });
+      if (paddle > 0.55) this.tom(t, paddle > 0.8 ? 210 : 150, paddle);
+      if (paddle > 0.85) this.crash(t, 0.5);
+    } else if (wall >= 0) {
+      this.gtrChord(ch, t, dur * 0.9, { open: false, vel: 0.5 + 0.4 * wall });
+    }
   }
 
   /* ───────────────────────── instruments ───────────────────────── */
+
+  /** Soft-clipping curve for the guitar amps. */
+  makeDistCurve(k, bias = 0.08) {
+    const n = 2048; const curve = new Float32Array(n);
+    const off = Math.tanh(k * bias);
+    for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; curve[i] = Math.tanh(k * (x + bias)) - off; }
+    return curve;
+  }
+
+  /**
+   * One guitar amp: pre-gain (heat-controlled) -> high-pass -> mid shape -> distortion -> "cabinet" low-pass -> pan.
+   * Everything a guitar plays goes through one of these, which is what makes it sound like an amp and not a synth.
+   */
+  makeAmp({ hp = 90, lp = 5200, k = 10, mid = [2200, 3], pan = 0, to }) {
+    const c = this.ctx;
+    const input = c.createGain();
+    const hpf = c.createBiquadFilter(); hpf.type = 'highpass'; hpf.frequency.value = hp;
+    const pk = c.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = mid[0]; pk.gain.value = mid[1]; pk.Q.value = 0.9;
+    const shaper = c.createWaveShaper(); shaper.curve = this.makeDistCurve(k); shaper.oversample = '4x';
+    const cab = c.createBiquadFilter(); cab.type = 'lowpass'; cab.frequency.value = lp; cab.Q.value = 0.8;
+    const notch = c.createBiquadFilter(); notch.type = 'peaking'; notch.frequency.value = 6500; notch.gain.value = -6; notch.Q.value = 1.2;
+    const out = c.createGain(); out.gain.value = 0.9;
+    input.connect(hpf).connect(pk).connect(shaper).connect(cab).connect(notch).connect(out);
+    let end = out;
+    if (pan && c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan; out.connect(p); end = p; }
+    if (to) end.connect(to);
+    return { input, out: end };
+  }
+
+  buildGuitars() {
+    const c = this.ctx;
+    this.gtrInputs = [];
+    const track = (amp) => { this.gtrInputs.push(amp.input); return amp; };
+    // two rhythm guitars panned hard left / right, each with a muted (dark) and an open (bright) channel
+    this.gtr = { L: {}, R: {} };
+    for (const [side, pan] of [['L', -0.85], ['R', 0.85]]) {
+      this.gtr[side].open = track(this.makeAmp({ hp: 90, lp: 5200, k: 14, mid: [2400, 3], pan, to: this.layers.rhythm }));
+      this.gtr[side].mute = track(this.makeAmp({ hp: 110, lp: 2700, k: 18, mid: [900, 2], pan, to: this.layers.rhythm }));
+    }
+    // the lead: tighter, brighter, upper mids pushed so it cuts through ("sharp"), with delay + reverb
+    this.gtr.lead = track(this.makeAmp({ hp: 260, lp: 6800, k: 7, mid: [2600, 6], to: this.layers.lead }));
+    const dl = c.createGain(); dl.gain.value = 0.32; this.gtr.lead.out.connect(dl).connect(this.delayIn);
+    const rv = c.createGain(); rv.gain.value = 0.3; this.gtr.lead.out.connect(rv).connect(this.reverbIn);
+    // a separate lead amp for one-shot SFX (goal squeals, dive-bombs, countdown riser) so they play even when the lead layer is silent
+    this.gtr.sfx = this.makeAmp({ hp: 260, lp: 6800, k: 7, mid: [2600, 6], to: this.sfxBus });
+    const sv = c.createGain(); sv.gain.value = 0.3; this.gtr.sfx.out.connect(sv).connect(this.sfxVerb);
+  }
+
+  /** A power chord (root + fifth + octave) on both rhythm guitars, slightly different tunings and timing so they sound like two players. */
+  gtrChord(ch, t, dur, { open = false, vel = 1 } = {}) {
+    const c = this.ctx;
+    const freqs = [midiToHz(ch.root), midiToHz(ch.root + 7), midiToHz(ch.root + 12)];
+    for (const side of ['L', 'R']) {
+      const amp = this.gtr[side][open ? 'open' : 'mute'];
+      const at = t + (side === 'R' ? rand(0.004, 0.011) : rand(0, 0.004));       // humanise
+      const det = (side === 'L' ? -7 : 7) + rand(-3, 3);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.3 * vel, at + 0.004);
+      if (open) { g.gain.setValueAtTime(0.24 * vel, at + dur * 0.7); g.gain.linearRampToValueAtTime(0.0001, at + dur + 0.05); }
+      else g.gain.exponentialRampToValueAtTime(0.0001, at + Math.max(0.05, dur * 0.95));     // palm mute: instant decay = chug
+      for (const f of freqs) {
+        const o = this.osc('sawtooth', f, at, dur + 0.1); o.detune.value = det;
+        o.connect(g);
+      }
+      g.connect(amp.input);
+    }
+  }
+
+  /**
+   * Lead guitar note: pitch scoop / bend into the note, delayed vibrato on held notes, pick attack noise.
+   * @param {string} [flag] 'v' vibrato, 'b' bend up into the note
+   */
+  leadGuitar(f, t, dur, flag, vel, amp) {
+    const c = this.ctx;
+    const from = Math.pow(2, -(flag === 'b' ? 2 : 0.6) / 12);
+    const glide = flag === 'b' ? 0.09 : 0.03;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.32 * vel, t + 0.006);
+    g.gain.setValueAtTime(0.27 * vel, t + Math.max(0.02, dur * 0.8));
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.07);
+    const vibrato = flag === 'v' || dur > 0.4;
+    let vib = null;
+    if (vibrato) {
+      vib = this.osc('sine', 5.6, t, dur + 0.2);
+      const vg = c.createGain(); vg.gain.setValueAtTime(0, t); vg.gain.setValueAtTime(0, t + Math.min(0.12, dur * 0.4)); vg.gain.linearRampToValueAtTime(26, t + Math.min(0.3, dur * 0.8));   // cents
+      vib.connect(vg); vib.vg = vg;
+    }
+    for (const det of [-5, 5]) {
+      const o = this.osc('sawtooth', f * from, t, dur + 0.15); o.detune.value = det;
+      o.frequency.setValueAtTime(f * from, t); o.frequency.exponentialRampToValueAtTime(f, t + glide);
+      if (vib) vib.vg.connect(o.detune);
+      o.connect(g);
+    }
+    g.connect(amp.input);
+    // pick click
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3000;
+    const kg = c.createGain(); this.env(kg.gain, t, 0.12 * vel, 0.001, 0.012);
+    this.noiseSrc(t, 0.02).connect(hp).connect(kg).connect(amp.input);
+  }
 
   toLayer(node, layer, { verb = 0, delay = 0 } = {}) {
     node.connect(this.layers[layer]);
@@ -593,15 +796,37 @@ class NeonAudio {
     lp.connect(g); this.toLayer(g, 'pad', { verb: 0.55 });
   }
 
-  kickDrum(t) {
+  kickDrum(t, vel = 1) {
     const c = this.ctx;
     const o = this.osc('sine', 150, t, 0.3); o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
-    const g = c.createGain(); this.env(g.gain, t, 1, 0.002, 0.24); o.connect(g);
-    const click = c.createGain(); this.env(click.gain, t, 0.25, 0.001, 0.015);
-    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2000;
+    const g = c.createGain(); this.env(g.gain, t, vel, 0.002, 0.22); o.connect(g);
+    const click = c.createGain(); this.env(click.gain, t, 0.3 * vel, 0.001, 0.015);
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2200;
     this.noiseSrc(t, 0.02).connect(hp).connect(click);
     const m = c.createGain(); g.connect(m); click.connect(m);
     this.toLayer(m, 'kick');
+  }
+
+  snare(t, vel = 1) {
+    const c = this.ctx;
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1400;
+    const ng = c.createGain(); this.env(ng.gain, t, 0.7 * vel, 0.001, 0.17);
+    this.noiseSrc(t, 0.2).connect(hp).connect(ng);
+    const o = this.osc('triangle', 200, t, 0.15); o.frequency.exponentialRampToValueAtTime(130, t + 0.08);
+    const og = c.createGain(); this.env(og.gain, t, 0.5 * vel, 0.001, 0.1); o.connect(og);
+    const m = c.createGain(); ng.connect(m); og.connect(m);
+    this.toLayer(m, 'snare', { verb: 0.25 });
+  }
+
+  tom(t, f, vel = 1) {
+    const c = this.ctx;
+    const o = this.osc('sine', f, t, 0.3); o.frequency.exponentialRampToValueAtTime(f * 0.55, t + 0.2);
+    const g = c.createGain(); this.env(g.gain, t, 0.8 * vel, 0.002, 0.25); o.connect(g);
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1800;
+    const kg = c.createGain(); this.env(kg.gain, t, 0.2 * vel, 0.001, 0.02);
+    this.noiseSrc(t, 0.03).connect(hp).connect(kg);
+    const m = c.createGain(); g.connect(m); kg.connect(m);
+    this.toLayer(m, 'snare', { verb: 0.2 });
   }
 
   hatTick(t, vel = 1, open = false) {
@@ -611,27 +836,23 @@ class NeonAudio {
     this.noiseSrc(t, d).connect(hp).connect(g); this.toLayer(g, 'hat');
   }
 
-  clap(t, vel = 1) {
+  crash(t, vel = 1) {
     const c = this.ctx;
-    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1700; bp.Q.value = 0.9;
-    const g = c.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    for (const off of [0, 0.012, 0.026]) { g.gain.linearRampToValueAtTime(0.5 * vel, t + off + 0.002); g.gain.linearRampToValueAtTime(0.08, t + off + 0.01); }
-    g.gain.linearRampToValueAtTime(0.5 * vel, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-    this.noiseSrc(t, 0.22).connect(bp).connect(g); this.toLayer(g, 'clap', { verb: 0.3 });
-  }
-
-  cymbal(t) {
-    const hp = this.ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 5500;
-    const g = this.ctx.createGain(); this.env(g.gain, t, 0.22, 0.003, 1.2);
-    this.noiseSrc(t, 1.3).connect(hp).connect(g); this.toLayer(g, 'clap', { verb: 0.5 });
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 4500;
+    const g = c.createGain(); this.env(g.gain, t, 0.3 * vel, 0.003, 1.5);
+    this.noiseSrc(t, 1.6).connect(hp).connect(g);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 8200; bp.Q.value = 1.5;
+    const sg = c.createGain(); this.env(sg.gain, t, 0.18 * vel, 0.003, 1.1);
+    this.noiseSrc(t, 1.2).connect(bp).connect(sg);
+    const m = c.createGain(); g.connect(m); sg.connect(m);
+    this.toLayer(m, 'snare', { verb: 0.5 });
   }
 
   bassNote(f, t, dur, drive = 0) {
     const c = this.ctx;
     const o = this.osc('sawtooth', f, t, dur); const sub = this.osc('sine', f, t, dur);
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 5 + drive * 5;
-    lp.frequency.setValueAtTime(220 + drive * 500, t); lp.frequency.exponentialRampToValueAtTime(900 + drive * 1400, t + dur * 0.25); lp.frequency.exponentialRampToValueAtTime(180, t + dur);
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 4 + drive * 4;
+    lp.frequency.setValueAtTime(260 + drive * 500, t); lp.frequency.exponentialRampToValueAtTime(900 + drive * 1300, t + dur * 0.25); lp.frequency.exponentialRampToValueAtTime(200, t + dur);
     const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.008); g.gain.setValueAtTime(0.5, t + dur * 0.6); g.gain.linearRampToValueAtTime(0.0001, t + dur);
     const sg = c.createGain(); sg.gain.value = 0.7;
     o.connect(lp); lp.connect(g); sub.connect(sg).connect(g); this.toLayer(g, 'bass');
@@ -647,26 +868,16 @@ class NeonAudio {
     this.toLayer(g, 'arp', { verb: 0.25, delay: 0.5 });
   }
 
-  leadNote(f, t, dur) {
-    const c = this.ctx;
-    const o = this.osc('sawtooth', f, t, dur + 0.3); const o2 = this.osc('square', f, t, dur + 0.3); o2.detune.value = 9;
-    const vib = this.osc('sine', 5.5, t, dur + 0.3); const vg = c.createGain(); vg.gain.value = 9; vib.connect(vg); vg.connect(o.detune); vg.connect(o2.detune);
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200; lp.Q.value = 1.5;
-    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.02); g.gain.setValueAtTime(0.5, t + dur * 0.8); g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.25);
-    const mix = c.createGain(); mix.gain.value = 0.5; o.connect(mix); o2.connect(mix); mix.connect(lp).connect(g);
-    this.toLayer(g, 'lead', { verb: 0.45, delay: 0.55 });
-  }
-
   heartbeat(t, vel) {
     const o = this.osc('sine', 62, t, 0.3); o.frequency.exponentialRampToValueAtTime(38, t + 0.2);
     const g = this.ctx.createGain(); this.env(g.gain, t, 0.8 * vel, 0.005, 0.22); o.connect(g);
-    // always audible in tense moments, regardless of the layer ladder
-    g.connect(this.musicMix);
+    g.connect(this.musicMix);       // always audible in tense moments, regardless of the layer ladder
   }
 
   destroy() {
     if (this.timer) clearInterval(this.timer);
     if (this.onKey) window.removeEventListener('keydown', this.onKey);
+    if (this.offSettings) this.offSettings();
   }
 }
 

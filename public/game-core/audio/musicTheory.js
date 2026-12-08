@@ -24,49 +24,63 @@ export const PROGRESSIONS = Object.freeze({
   losing: [Am, Dm, F, E],       // E major at the end of the loop = harmonic-minor tension
 });
 
-/** Lead motifs: [step 0-15, MIDI note, length in steps] per bar of the 4-bar loop. */
+/**
+ * Lead-guitar motifs: [step 0-15, MIDI note, length in steps, flags?] per bar of the 4-bar loop.
+ * flags: 'v' = vibrato, 'b' = bend up into the note. Neutral = driving riff, winning = soaring high line,
+ * losing = chromatic / leading-tone tension (G#, C#, D#).
+ */
 export const LEAD_MOTIFS = Object.freeze({
   neutral: [
-    [[0, 76, 3], [6, 72, 2], [10, 69, 4]],
-    [[0, 77, 3], [6, 72, 2], [10, 69, 4]],
-    [[0, 76, 3], [6, 79, 2], [10, 72, 4]],
-    [[0, 74, 3], [6, 71, 2], [10, 79, 4]],
+    [[0, 69, 2], [2, 72, 2], [4, 76, 4, 'v'], [8, 74, 2], [10, 72, 2], [12, 69, 4, 'v']],
+    [[0, 77, 2], [2, 76, 2], [4, 72, 4, 'v'], [8, 77, 2], [10, 76, 2], [12, 72, 4, 'b']],
+    [[0, 72, 2], [2, 76, 2], [4, 79, 4, 'v'], [8, 76, 2], [10, 79, 2], [12, 84, 4, 'b']],
+    [[0, 74, 2], [2, 79, 2], [4, 83, 4, 'v'], [8, 81, 2], [10, 79, 2], [12, 74, 4, 'v']],
   ],
   winning: [
-    [[0, 79, 2], [4, 76, 2], [8, 84, 4]],
-    [[0, 74, 2], [4, 79, 2], [8, 83, 4]],
-    [[0, 81, 2], [4, 76, 2], [8, 84, 4]],
-    [[0, 77, 2], [4, 81, 2], [8, 84, 3], [12, 81, 3]],
+    [[0, 79, 3], [4, 84, 3], [8, 83, 2], [10, 79, 2], [12, 76, 4, 'v']],
+    [[0, 86, 3], [4, 83, 3], [8, 79, 2], [10, 83, 2], [12, 86, 4, 'b']],
+    [[0, 81, 3], [4, 84, 3], [8, 88, 4, 'v'], [12, 84, 4]],
+    [[0, 84, 3], [4, 81, 3], [8, 77, 2], [10, 81, 2], [12, 84, 4, 'b']],
   ],
   losing: [
-    [[0, 69, 6], [8, 72, 4]],
-    [[0, 74, 6], [8, 69, 4]],
-    [[0, 72, 6], [8, 77, 4]],
-    [[0, 68, 4], [6, 71, 3], [10, 76, 4]],
+    [[0, 69, 6, 'v'], [8, 68, 2], [10, 69, 2], [12, 72, 4, 'b']],
+    [[0, 74, 6, 'v'], [8, 73, 2], [10, 74, 2], [12, 77, 4, 'b']],
+    [[0, 77, 6, 'v'], [8, 76, 2], [10, 72, 2], [12, 69, 4]],
+    [[0, 68, 4, 'v'], [4, 71, 4], [8, 76, 4, 'b'], [12, 75, 4]],
   ],
 });
 
 /** Musical scenes. `base` = intensity floor, `bpm` = tempo. */
 export const SCENES = Object.freeze({
   lobby:   { bpm: 100, mood: 'neutral', base: 0.18, brightness: 0.55 },
-  match:   { bpm: 124, mood: 'neutral', base: 0.30, brightness: 1 },
-  victory: { bpm: 112, mood: 'winning', base: 0.72, brightness: 1 },
+  match:   { bpm: 126, mood: 'neutral', base: 0.30, brightness: 1 },
+  victory: { bpm: 112, mood: 'winning', base: 0.86, brightness: 1 },
   defeat:  { bpm: 72,  mood: 'losing',  base: 0.14, brightness: 0.45 },
 });
 
-/** How loud each layer is (0..1) at a given intensity (0..1). Layers stack up as the situation heats up. */
+/**
+ * How loud each layer is (0..1) at a given intensity (0..1). Layers stack up as the situation heats up:
+ * synth pad -> kick -> hats -> bass -> rhythm guitars -> snare -> synth arp -> lead guitar -> "drive"
+ * (double kick, gallop riff, fills, harmonised lead).
+ */
 export function layerLevels(intensity) {
   const i = clamp(intensity, 0, 1);
   return {
     pad: 1,
     kick: smoothstep(0.12, 0.28, i),
     hat: smoothstep(0.25, 0.4, i),
-    bass: smoothstep(0.34, 0.5, i),
-    arp: smoothstep(0.42, 0.6, i),
-    clap: smoothstep(0.58, 0.72, i),
-    lead: smoothstep(0.66, 0.82, i),
-    drive: smoothstep(0.84, 0.96, i),     // 16th-note bass, snare rolls, tension pulse
+    bass: smoothstep(0.32, 0.48, i),
+    rhythm: smoothstep(0.38, 0.54, i),
+    snare: smoothstep(0.5, 0.64, i),
+    arp: smoothstep(0.6, 0.72, i),
+    lead: smoothstep(0.62, 0.78, i),
+    drive: smoothstep(0.82, 0.94, i),
   };
+}
+
+/** The score speeds up with the heat of the match: 0.9x the scene tempo when calm, ~1.18x at full heat. */
+export function tempoFor(baseBpm, intensity) {
+  return baseBpm * (0.9 + 0.28 * clamp(intensity, 0, 1));
 }
 
 /** Which side is winning, from the score difference (me - opponent). */

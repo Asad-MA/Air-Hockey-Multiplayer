@@ -1,6 +1,8 @@
 import { quadBezier } from './fxMath.js';
 import { canvasTexture, ensureNeonTextures } from './neonTextures.js';
 import { getAudio } from '../audio/neonAudio.js';
+import { getSettings } from './settings.js';
+import { scaleFor, allowsShake } from './fxQuality.js';
 
 /**
  * Shared visual-effect toolkit (textures, sound, coin flight, bolts).
@@ -31,10 +33,21 @@ export function reducedMotion() {
   }
 }
 
-/** Scales particle counts down on small / reduced-motion devices. */
+/** Current effects quality level ('off' | 'normal' | 'high' | 'veryhigh' | 'ultra'). */
+export const fxLevel = () => getSettings().quality;
+
+/** False when the player turned effects OFF. */
+export const fxEnabled = () => getSettings().quality !== 'off';
+
+/** Camera shake only on HIGH+ and never with "reduce motion". */
+export const shakeAllowed = () => allowsShake(getSettings().quality) && !reducedMotion();
+
+/**
+ * Particle multiplier for the player's quality choice. Never below 0.3 so the legacy UI animations
+ * (coin bursts, lobby sparkle) that divide by it keep working; the table effects check fxEnabled() instead.
+ */
 export function fxScale() {
-  if (reducedMotion()) return 0.35;
-  return /Mobi|Android|iPhone/i.test(navigator.userAgent) ? 0.7 : 1;
+  return Math.max(0.3, scaleFor(getSettings().quality));
 }
 
 /** Creates every generated texture/animation once (safe to call from any scene). */
