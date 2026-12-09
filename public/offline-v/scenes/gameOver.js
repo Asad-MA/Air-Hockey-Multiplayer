@@ -141,7 +141,7 @@ const button = this.add.container(width / 2, height - 250, [bg, rematchText])
   .on('pointerdown', () => {
     console.log('Go back clicked');
 
-    window.location.href = 'http://localhost:3001/';
+    window.location.href = '/';
     // Add rematch logic here
   });
 

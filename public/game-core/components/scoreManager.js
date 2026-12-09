@@ -15,7 +15,6 @@ export default class ScoreManager {
   }
 
   createHUD() {
-    const { height } = this.scene.scale;
     const f = this.scene.gameFrame;
     const style = (color) => ({ fontFamily: FONT, fontStyle: '800', fontSize: '34px', color: css(color), align: 'center' });
 
@@ -23,8 +22,9 @@ export default class ScoreManager {
     this.colon = this.scene.add.text(0, -2, ':', { ...style(COLORS.white), fontSize: '28px' }).setOrigin(0.5).setAlpha(0.7);
     this.oppText = this.scene.add.text(44, 0, '0', style(COLORS.magenta)).setOrigin(0.5).setShadow(0, 0, css(COLORS.magenta), 14, true, true);
 
-    this.container = this.scene.add.container(f.frameX + f.frameWidth - 60, height / 2, [this.youText, this.colon, this.oppText]);
-    this.container.setScrollFactor(0).setDepth(2).setRotation(Phaser.Math.DegToRad(-90));
+    // table space (not screen space): it stays on the table's right edge whatever the screen shape is
+    this.container = this.scene.add.container(f.frameX + f.frameWidth - 60, f.frameY + f.frameHeight / 2, [this.youText, this.colon, this.oppText]);
+    this.container.setDepth(2).setRotation(Phaser.Math.DegToRad(-90));
   }
 
   addGoal(player) {

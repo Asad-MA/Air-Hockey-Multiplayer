@@ -1,4 +1,5 @@
 import { ensureFxTextures } from '../utils/fx.js';
+import { uiScale } from '../utils/viewport.js';
 
 class Boot extends Phaser.Scene {
     constructor() {
@@ -20,13 +21,11 @@ class Boot extends Phaser.Scene {
     }
 
     create() {
-        this.scaleFactor = this.sys.game.config.physics.scaleFactor;
+        this.scaleFactor = uiScale(this.scale.width, this.scale.height);
         // Set background image
         this.background = this.add.image(this.scale.width / 2, this.scale.height / 2, 'bootBackground');
-        this.background.setDisplaySize(this.scale.width, this.scale.height);
-
         this.logo = this.add.image(this.scale.width / 2, this.scale.height / 2, 'logo');
-        this.logo.setDisplaySize(550 * this.scaleFactor, 200 * this.scaleFactor);
+        this.fitBackdrop();
 
         // ✅ Load other assets after background is set
         this.loadAssets();
@@ -180,18 +179,27 @@ class Boot extends Phaser.Scene {
     }
 
 
-    resize() {
-        // console.log("Resizing Boot Scene");
-        // console.log(this.game.scale.width, this.game.scale.height);
-        this.background.setPosition(this.game.scale.width / 2, this.game.scale.height / 2);
-        this.background.setDisplaySize(this.game.scale.width, this.game.scale.height);
-        this.assetText.setPosition(20, this.game.scale.height - (115 * this.scaleFactor));
-        this.loadingText.setPosition(this.game.scale.width / 2, this.game.scale.height - (30 * this.scaleFactor));
-        this.versionText.setPosition(this.game.scale.width - 20, this.game.scale.height - (20 * this.scaleFactor));
-        this.percentText.setPosition(this.game.scale.width - 30, this.game.scale.height - (107 * this.scaleFactor));
-        this.drawProgressBox();
-        this.drawProgressBar(this.currentProgress);
+    /** Backdrop covers the screen without stretching; the logo keeps its aspect and never exceeds the screen width. */
+    fitBackdrop() {
+        const { width: W, height: H } = this.scale;
+        this.background.setPosition(W / 2, H / 2);
+        this.background.setScale(Math.max(W / this.background.width, H / this.background.height));
+        const lw = Math.min(550 * this.scaleFactor, W * 0.9);
+        this.logo.setPosition(W / 2, H / 2).setDisplaySize(lw, lw * (200 / 550));
+    }
 
+    resize() {
+        if (!this.background || !this.logo || !this.loadingText) return;   // still being built
+        const { width: W, height: H } = this.scale;
+        this.scaleFactor = uiScale(W, H);
+        const sf = this.scaleFactor;
+        this.fitBackdrop();
+        this.assetText.setFontSize(`${12 * sf}px`).setPosition(20, H - 115 * sf);
+        this.loadingText.setFontSize(`${12 * sf}px`).setPosition(W / 2, H - 30 * sf);
+        this.versionText.setFontSize(`${10 * sf}px`).setPosition(W - 5, H - 5);
+        this.percentText.setFontSize(`${12 * sf}px`).setPosition(W - 30, H - 107 * sf);
+        this.drawProgressBox();
+        this.drawProgressBar(this.currentProgress || 0);
     }
 }
 

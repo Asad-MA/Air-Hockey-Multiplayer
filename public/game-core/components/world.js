@@ -1,73 +1,39 @@
 import ArcadePhysicsManager from "../physics/arcadePhysicsManager.js";
+import { TABLE } from "../physics/airHockeyPhysics.js";
 
+/**
+ * The table, drawn in table units (the units the server simulates in). The frame always sits at (0, 0) and is
+ * never rescaled: the Game scene's camera zoom maps it onto the screen, so every texture, wall, goal and
+ * line keeps the same proportions on every device (see utils/viewport.js).
+ */
 class GameWorld {
     constructor(scene) {
         this.scene = scene;
         this.physicsManager = new ArcadePhysicsManager(scene);
         this.bounds = { x: 0, y: 0, width: 0, height: 0 };
-        // Define the virtual world size
-        this.virtualWidth = 506;  // Fixed logical width
-        this.virtualHeight = 900; // Fixed logical height
 
+        // Virtual world size == the server's table
+        this.virtualWidth = TABLE.W;
+        this.virtualHeight = TABLE.H;
 
-        
-        // Initialize scale factor
-        this.calculateScaleFactor();
+        // Everything is in table units: 1 world unit = 1 table unit
+        this.scaleFactor = 1;
+        this.frameX = 0;
+        this.frameY = 0;
+        this.frameWidth = this.virtualWidth;
+        this.frameHeight = this.virtualHeight;
 
-        // Set initial frame size and position
-        this.updateFramePosition();
-
-        //this.margin = 25; // Margin for the frame
         // Create background and frame parts
         this.bg = this.scene.add.image(this.frameX, this.frameY, 'gamebg')
             .setDisplaySize(this.frameWidth, this.frameHeight)
             .setOrigin(0);
 
         this.createFrameParts();
-
-        // Listen for window resize events
-        // window.addEventListener('resize', this.onResize.bind(this));
     }
 
-    // Function to calculate scale factor
-    calculateScaleFactor() {
-        const screenWidth = this.scene.scale.width;
-        const screenHeight = this.scene.scale.height;
-
-        const scaleX = screenWidth / this.virtualWidth;
-        const scaleY = screenHeight / this.virtualHeight;
-
-        // Use the smallest scale to ensure everything fits inside the screen
-        this.scaleFactor = Math.min(scaleX, scaleY);
-    }
-
-    // Function to update frame dimensions and position based on scale factor
-    updateFramePosition() {
-        const screenWidth = this.scene.scale.width;
-        const screenHeight = this.scene.scale.height;
-
-        this.frameWidth = this.virtualWidth * this.scaleFactor;
-        this.frameHeight = (this.virtualHeight) * this.scaleFactor;
-
-        // Center the game world on the screen
-        this.frameX = (screenWidth - this.frameWidth) / 2;
-        this.frameY = (screenHeight - this.frameHeight) / 2;
-    }
-
-    // Handle the window resize event
-    onResize() {
-        // Recalculate scale factor and frame position
-        this.calculateScaleFactor();
-        this.updateFramePosition();
-
-        // Resize background
-        // this.scene.add.image(this.frameX, this.frameY, 'gamebg')
-        //     .setDisplaySize(this.frameWidth, this.frameHeight)
-        //     .setOrigin(0);
-
-        // Re-scale all frame parts
-        this.scaleGameElements();
-    }
+    /** Table-space centre. */
+    get centerX() { return this.frameX + this.frameWidth / 2; }
+    get centerY() { return this.frameY + this.frameHeight / 2; }
 
     createFrameParts() {
         this.bounds.x = this.frameX;
@@ -189,28 +155,10 @@ class GameWorld {
         return part;
     }
 
-    // Make sure all the game elements are scaled accordingly to fit the screen
-    scaleGameElements() {
-        // this.frameParts.forEach(part => {
-        //     part.setDisplaySize(part.width * this.scaleFactor, part.height * this.scaleFactor);
-        // });
-
-        // // Adjust all paddles and puck accordingly
-        // if (this.paddle) {
-        //     this.paddle.setDisplaySize(this.paddle.width * this.scaleFactor, this.paddle.height * this.scaleFactor);
-        // }
-        // if (this.puck) {
-        //     this.puck.setDisplaySize(this.puck.width * this.scaleFactor, this.puck.height * this.scaleFactor);
-        // }
-    }
-
-    // Call this in `Game.create()` after you initialize your paddle and puck
+    // Kept for API compatibility: elements are authored in table units, so nothing needs rescaling.
     initializeGameElements(paddle, puck) {
         this.paddle = paddle;
         this.puck = puck;
-
-        // Scale the game elements
-        this.scaleGameElements();
     }
 }
 

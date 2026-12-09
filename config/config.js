@@ -1,8 +1,6 @@
+// Server-side settings. Override with environment variables (see .env.example).
 export const config = {
-    baseUrl: 'localhost',
-    gameServerPort: 2567,
-    gameServerUrl: 'localhost',
-    // baseUrl: '192.168.24.251',
-    // baseUrl: '192.168.116.251',
-
+    baseUrl: process.env.PUBLIC_HOST || 'localhost',
+    gameServerPort: Number(process.env.GAME_SERVER_PORT) || 2567,
+    gameServerUrl: process.env.PUBLIC_HOST || 'localhost',
 };

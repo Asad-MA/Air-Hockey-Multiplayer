@@ -15,6 +15,7 @@ import SparkSystem from '../components/sparkSystem.js';
 import TrailLayer from '../components/trailLayer.js';
 import { getAudio } from '../audio/neonAudio.js';
 import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.js';
+import { fitZoom, visibleRect, textResolution, applyTextResolution } from '../utils/viewport.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 
 /**
@@ -86,7 +87,7 @@ class Game extends Phaser.Scene {
     this.shown = null;                           // last rendered virtual positions
     this.prev = this.capture();
 
-    this.add.image(0, 0, 'background').setOrigin(0).setDisplaySize(this.scale.width, this.scale.height).setDepth(-1);
+    this.bgImage = this.add.image(0, 0, 'background').setOrigin(0.5).setDepth(-1);   // cover-fitted to the screen by layout()
     ensureFxTextures(this);
     this.audio = getAudio(this);
     this.audio.setScene('match');                // adaptive score; reacts to the situation fed from update()
@@ -109,16 +110,25 @@ class Game extends Phaser.Scene {
     // changing the effects quality in the settings panel rebuilds the particle layers live
     this.offSettings = onSettingsChange((st, changed) => { if (changed.includes('effects')) this.createFx(); });
 
-    this.renderPlayer(this.players[0], 62, 26, true);
-    this.renderPlayer(this.players[1], this.scale.width - 12, 26, false);
+    // name tags sit on the table's top edge (table space), mine on the left and the opponent's on the right
+    this.nameTags = [
+      this.renderPlayer(this.players[0], 62, 26, true),
+      this.renderPlayer(this.players[1], this.gameFrame.frameWidth - 12, 26, false),
+    ];
+
+    // fit the table to the screen (one camera zoom) now, and again whenever the screen changes shape
+    this.alive = true;
+    this.layout();
 
     // pointer only sets the target; the fixed tick turns it into motion
     this.input.on('drag', (pointer) => {
       if (this.phase === 'over') return;
+      // screen pixel -> table units: the camera knows the zoom and the scroll
+      const w = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
       const sf = this.gameFrame.scaleFactor;
       this.localTarget = {
-        x: clamp((pointer.x - this.gameFrame.frameX) / sf, this.bounds.minX, this.bounds.maxX),
-        y: clamp((pointer.y - this.gameFrame.frameY) / sf, this.bounds.minY, this.bounds.maxY),
+        x: clamp((w.x - this.gameFrame.frameX) / sf, this.bounds.minX, this.bounds.maxX),
+        y: clamp((w.y - this.gameFrame.frameY) / sf, this.bounds.minY, this.bounds.maxY),
       };
     });
 
@@ -141,6 +151,7 @@ class Game extends Phaser.Scene {
       if (this.pingTimer) this.pingTimer.remove();
       this.destroyFx();
       if (this.offSettings) this.offSettings();
+      this.alive = false;
       if (this.settingsButton) this.settingsButton.destroy();
       this.stopTickers();
     });
@@ -600,12 +611,48 @@ class Game extends Phaser.Scene {
   renderPlayer(player, x, y, mine = true) {
     const color = mine ? COLORS.cyan : COLORS.magenta;
     const hex = `#${color.toString(16).padStart(6, '0')}`;
-    this.add.text(x, y, String(player.name || '').toUpperCase(), {
+    return this.add.text(x, y, String(player.name || '').toUpperCase(), {
       fontFamily: 'Tomorrow, Roboto, sans-serif', fontStyle: '700', fontSize: '14px', color: hex, letterSpacing: 2,
+      resolution: this.textRes(),
     }).setOrigin(mine ? 0 : 1, 0.5).setDepth(5).setShadow(0, 0, hex, 10, true, true);
   }
 
-  resize() { }
+  /** Text resolution for the current camera zoom (keeps text crisp when the table is zoomed up on big screens). */
+  textRes() {
+    return textResolution(this.cameras && this.cameras.main ? this.cameras.main.zoom : 1);
+  }
+
+  /**
+   * Fits the table to the screen. The whole match is drawn in table units, so the ONLY thing that depends on the
+   * screen is this: one camera zoom (letterboxed, never cropped) plus a cover-fitted backdrop and the screen-space
+   * widgets. Called on create and on every resize / rotation, so nothing is ever stale.
+   */
+  layout() {
+    const cam = this.cameras && this.cameras.main;
+    const f = this.gameFrame;
+    if (!this.alive || !cam || !f) return;                       // not created yet / already shut down
+    if (this.scale.width < 2 || this.scale.height < 2) return;   // minimised / hidden: keep the last layout
+
+    const zoom = fitZoom(this.scale.width, this.scale.height, f.frameWidth, f.frameHeight);
+    cam.setSize(this.scale.width, this.scale.height);
+    cam.setZoom(zoom);
+    cam.centerOn(f.centerX, f.centerY);
+    const view = visibleRect(cam, f.centerX, f.centerY);
+    this.view = view;
+
+    // backdrop: "cover" the whole visible area without distorting the artwork
+    const bg = this.bgImage;
+    bg.setPosition(f.centerX, f.centerY);
+    bg.setScale(Math.max(view.w / bg.width, view.h / bg.height));
+
+    this.hud.layout(view, zoom);
+    this.settingsButton.layout(view, zoom);
+    applyTextResolution([this.infoOverlay.text, ...this.nameTags], zoom);
+    if (this.settingsButton.panel) this.settingsButton.panel.relayout();
+  }
+
+  /** index.js calls this whenever the screen changes shape (window resize, rotation, mobile browser bars). */
+  resize() { this.layout(); }
 }
 
 export default Game;

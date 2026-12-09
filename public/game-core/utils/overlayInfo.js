@@ -20,14 +20,15 @@ export class GameInfoOverlay {
       this.overlay.strokeRect(f.frameX + 1, f.frameY + 1, f.frameWidth - 2, f.frameHeight - 2);
       this.overlay.setDepth(100).setVisible(false);
 
-      this.text = scene.add.text(scene.scale.width / 2, scene.scale.height / 2, '', {
+      this.text = scene.add.text(f.frameX + f.frameWidth / 2, f.frameY + f.frameHeight / 2, '', {
         fontFamily: FONT,
         fontStyle: '800',
         fontSize: '32px',
         color: '#ffffff',
         align: 'center',
         letterSpacing: 2,
-        wordWrap: { width: Math.max(240, scene.scale.width - 80) },
+        wordWrap: { width: f.frameWidth - 80 },
+        resolution: scene.textRes ? scene.textRes() : 1,
       }).setOrigin(0.5).setDepth(101).setVisible(false);
     }
 
