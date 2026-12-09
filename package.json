@@ -3,7 +3,8 @@
     "start": "nodemon index.js",
     "user": "nodemon index.js",
     "admin": "nodemon admin/admin.js",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "lan": "node scripts/lan.mjs"
   },
   "type": "module",
   "dependencies": {

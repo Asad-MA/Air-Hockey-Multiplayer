@@ -5,38 +5,28 @@ import GameOver from "./scenes/gameOver.js";
 import Pause from "./scenes/pause.js";
 import PlayerJoinScene from "./scenes/join.js";
 
-const isMobile = /Mobi|Android|iPhone/i.test(navigator.userAgent);
-
 const config = {
     type: Phaser.AUTO,
+    // The canvas always fills #game-screen (a fixed, full-viewport element: see game.ejs). The size below is only the
+    // first-frame size; the scale manager takes over in RESIZE mode and every scene re-fits itself on resize.
     width: window.innerWidth,
     height: window.innerHeight,
-    // width: 540,
-    //    height: 700,
 
-    parent: '#game-screen',
+    parent: 'game-screen',
     backgroundColor: '#000',
     physics: {
         default: 'arcade',
-        debug: true,
-        scaleFactor: window.devicePixelRatio,//isMobile ? 2 : 1,
-        arcade:{
+        arcade: {
             debug: false,
             fps: 60,
-            gravity: { y: 0 , x: 0 },
-            debugShowBody: true,
-            debugShowStaticBody: true,
-            debugShowVelocity: true,
+            gravity: { y: 0, x: 0 },
         }
     },
     scene: [Boot, PlayerJoinScene, Game, Menu, GameOver, Pause],
     // scene: [Game, Menu, GameOver, Pause],
     scale: {
         mode: Phaser.Scale.RESIZE,
-        autoCenter: Phaser.Scale.CENTER_BOTH,
-        // width: window.innerWidth,
-        // height: window.innerHeight,
-
+        autoCenter: Phaser.Scale.NO_CENTER,   // the canvas is the whole viewport; scenes centre their own content
     },
     fps: {
         target: 60,

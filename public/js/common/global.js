@@ -19,7 +19,7 @@ jQuery(document).ready(function($){
         const $to = $(this).attr('data-send-challenge');
         console.log('Sending Challenge to ' ,$to);
 
-        fetch(`http://${config.baseUrl}:3001/social/challenge/send`, {
+        fetch(`${config.webOrigin}/social/challenge/send`, {
             method: 'POST',
             body: JSON.stringify({
                to: $to 
@@ -43,7 +43,7 @@ jQuery(document).ready(function($){
 
 export function acceptChallenge(notification){
     console.log('Request Accepted' , notification);
-    fetch(`http://${config.baseUrl}:3001/social/challenge/accept`, {
+    fetch(`${config.webOrigin}/social/challenge/accept`, {
         method: 'POST',
         body: JSON.stringify(notification),
         headers: {
@@ -57,7 +57,7 @@ export function acceptChallenge(notification){
 
 export function rejectChallenge(notification){
     console.log('Request Rejected' , notification);
-    fetch(`http://${config.baseUrl}:3001/social/challenge/reject`, {
+    fetch(`${config.webOrigin}/social/challenge/reject`, {
         method: 'POST',
         body: JSON.stringify(notification),
         headers: {
@@ -74,7 +74,7 @@ export function rejectChallenge(notification){
 
 export function acceptCallback(notification){
     console.log('Request Accepted' , notification);
-    fetch(`http://${config.baseUrl}:3001/social/friend/accept-request`, {
+    fetch(`${config.webOrigin}/social/friend/accept-request`, {
         method: 'POST',
         body: JSON.stringify(notification),
         headers: {
@@ -88,7 +88,7 @@ export function acceptCallback(notification){
 
 export function rejectCallback(notification){
     console.log('Request Rejected' , notification);
-    fetch(`http://${config.baseUrl}:3001/social/friend/reject-request`, {
+    fetch(`${config.webOrigin}/social/friend/reject-request`, {
         method: 'POST',
         body: JSON.stringify(notification),
         headers: {

@@ -14,15 +14,15 @@ export default class TimerManager {
   }
 
   createHUD() {
-    const { height } = this.scene.scale;
     const f = this.scene.gameFrame;
 
     this.timerText = this.scene.add.text(0, 0, this.formatTime(this.timeLeft), {
       fontFamily: FONT, fontStyle: '800', fontSize: '30px', color: '#e6f7ff', align: 'center',
     }).setOrigin(0.5).setShadow(0, 0, css(COLORS.cyan), 12, true, true);
 
-    this.container = this.scene.add.container(f.frameX + 40, height / 2, [this.timerText]);
-    this.container.setScrollFactor(0).setDepth(2).setRotation(Phaser.Math.DegToRad(-90));
+    // table space (not screen space): it stays on the table's left edge whatever the screen shape is
+    this.container = this.scene.add.container(f.frameX + 40, f.frameY + f.frameHeight / 2, [this.timerText]);
+    this.container.setDepth(2).setRotation(Phaser.Math.DegToRad(-90));
   }
 
   /** `delta` is the remaining time in ms, as sent by the server. */

@@ -10,7 +10,7 @@ jQuery(document).ready(function ($) {
 
     notiOpener.on('click', () => notiWindow.toggleClass('active-flex'));
 
-    fetch(`http://${config.baseUrl}:3001/api/notifications`, {
+    fetch(`${config.webOrigin}/api/notifications`, {
         method: 'GET'
     })
         .then(response => response.json())

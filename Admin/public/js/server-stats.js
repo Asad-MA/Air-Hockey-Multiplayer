@@ -8,9 +8,9 @@
 
 // Service Monitoring
 const services = [
-  { name: 'Game Server', id: 'game-service', url: 'http://localhost:2567/monitor/health' },
-  { name: 'Gateway', id: 'gateway-service', url: 'http://localhost:5000/monitor/health' },
-  { name: 'Main Site', id: 'web-service', url: 'http://localhost:3001/monitor/health' },
+  { name: 'Game Server', id: 'game-service', url: `http://${location.hostname}:2567/monitor/health` },
+  { name: 'Gateway', id: 'gateway-service', url: `http://${location.hostname}:5000/monitor/health` },
+  { name: 'Main Site', id: 'web-service', url: `http://${location.hostname}:3001/monitor/health` },
 ];
 
 const checkHealth = async () => {
@@ -232,7 +232,7 @@ checkHealth();
 
 
         function getServerStats() {
-            fetch('http://localhost:2567/monitor/api')
+            fetch(`http://${location.hostname}:2567/monitor/api`)
                 .then(response => response.json())
                 .then(data => {
                     // console.log(data);

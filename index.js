@@ -20,7 +20,7 @@ import socialRoutes from './routes/socialRoutes.js';
 
 const app = express();
 app.locals.baseUrl = config.baseUrl;
-const PORT = process.env.PORT || 6000;
+const PORT = process.env.PORT || 3001;
 
 // Middleware
 app.use(express.json());

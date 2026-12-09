@@ -1,6 +1,7 @@
 import { COLORS } from '../utils/fx.js';
 import { getAudio } from '../audio/neonAudio.js';
 import { getSettings, updateSettings, onSettingsChange } from '../utils/settings.js';
+import { applyTextResolution } from '../utils/viewport.js';
 import { QUALITY_LEVELS, QUALITY_LABELS, EFFECTS, EFFECT_LEVELS } from '../utils/fxQuality.js';
 
 const FONT = 'Tomorrow, Roboto, sans-serif';
@@ -36,7 +37,8 @@ export default class SettingsPanel {
     const z = s.cameras.main.zoom || 1;
     const W = s.scale.width / z; const H = s.scale.height / z;
     const pw = 360; const ph = 486;
-    const fit = Math.min(1, (W - 12) / pw, (H - 12) / ph);
+    // The card is a screen-space widget: sized in screen pixels, so it looks the same under any camera zoom.
+    const fit = Math.min(1, (s.scale.width - 12) / pw, (s.scale.height - 12) / ph) / z;
     const D = 300;
     this.items = [];                       // everything that is not in the container (backdrop)
 
@@ -120,7 +122,7 @@ export default class SettingsPanel {
       const g = au(add(s.add.graphics()));
       const zone = au(add(s.add.rectangle((x0 + x1) / 2, y, x1 - x0 + 34, 40, 0xffffff, 0.001).setInteractive({ useHandCursor: true })));
       const set = (px) => {
-        const lx = (px - root.x) / root.scaleX;               // pointer -> card space
+        const lx = (px - root.x) / (root.scaleX * (this.scene.cameras.main.zoom || 1));   // pointer -> card space
         const v = Math.min(1, Math.max(0, (lx - x0) / (x1 - x0)));
         updateSettings({ [key]: Math.round(v * 100) / 100 });
       };
@@ -138,9 +140,20 @@ export default class SettingsPanel {
     done.gfx.fillStyle(COLORS.cyan, 0.95); done.gfx.fillRoundedRect(done.x, done.y, done.w, done.h, 8);
     done.label.setText('DONE').setColor('#0b0220').setFontSize(13);
     text(0, T + ph - 16, 'TIP: PRESS M TO MUTE  -  ESC TO CLOSE', 9, '#7a70a8', '400');
+    applyTextResolution(root, 1);   // screen-sized card: crisp at the device pixel ratio
   }
 
   setTab(tab) { this.tab = tab; this.refresh(); }
+
+  /** The screen changed shape while the card is open: rebuild it for the new size (no fade, keeps the tab). */
+  relayout() {
+    if (!this.isOpen) return;
+    this.drag = null;
+    this.items.forEach((o) => o.destroy());
+    this.items = [];
+    this.build();
+    this.refresh();
+  }
 
   open() {
     if (this.isOpen) return;
