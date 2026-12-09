@@ -5,7 +5,7 @@ jQuery(document).ready(function($){
     const friendsList = $('[data-friends-list]');
     const count = $('#friend-count');
 
-     fetch(`http://${config.baseUrl}:3001/social/friends/get`, {
+     fetch(`${config.webOrigin}/social/friends/get`, {
             method: 'POST'
         })
             .then(response => response.json())

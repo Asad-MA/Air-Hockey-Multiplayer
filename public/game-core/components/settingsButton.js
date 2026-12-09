@@ -7,12 +7,17 @@ import SettingsPanel from './settingsPanel.js';
  * Shows a red slash when muted and pulses while the browser still keeps audio locked (before the first tap).
  */
 export default class SettingsButton {
+  /**
+   * The button is a screen-space widget: it is drawn around (0, 0) and placed with layout(), which keeps it the same
+   * size and in the same screen corner whatever the camera zoom is. `x` / `y` are screen pixels from the top-left.
+   */
   constructor(scene, { x = 28, y = 26, depth = 200 } = {}) {
     this.scene = scene;
     this.audio = getAudio(scene);
-    this.x = x; this.y = y;
-    this.g = scene.add.graphics().setDepth(depth).setScrollFactor(0);
-    this.hit = scene.add.circle(x, y, 20, 0xffffff, 0.001).setDepth(depth + 1).setScrollFactor(0).setInteractive({ useHandCursor: true });
+    this.sx = x; this.sy = y;
+    this.x = 0; this.y = 0;
+    this.g = scene.add.graphics().setDepth(depth);
+    this.hit = scene.add.circle(0, 0, 20, 0xffffff, 0.001).setDepth(depth + 1).setInteractive({ useHandCursor: true });
     this.hit.on('pointerdown', (pointer, lx, ly, event) => {
       if (event && event.stopPropagation) event.stopPropagation();
       this.audio.resume();
@@ -22,7 +27,16 @@ export default class SettingsButton {
     scene.input.once('pointerdown', () => this.audio.resume());      // any first interaction unlocks audio
     this.off = this.audio.onChange(() => this.draw());
     this.pulseEvt = scene.time.addEvent({ delay: 120, loop: true, callback: () => { if (!this.audio.unlocked) this.draw(); } });
+    this.layout({ x: 0, y: 0 }, 1);   // default: top-left of an un-zoomed screen; the Game scene re-places it on every fit
     this.draw();
+  }
+
+  /** `view` = visible world rect, `zoom` = camera zoom. */
+  layout(view, zoom) {
+    const k = 1 / zoom;
+    const wx = view.x + this.sx * k; const wy = view.y + this.sy * k;
+    this.g.setPosition(wx, wy).setScale(k);
+    this.hit.setPosition(wx, wy).setScale(k);
   }
 
   toggle() {

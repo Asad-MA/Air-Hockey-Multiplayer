@@ -6,7 +6,7 @@ let socket;
 const notifier = new NotificationManager();
 
 function connectToNotificationServer() {
-  socket = new WebSocket(`ws://${config.baseUrl}:3005/notifications`, []);
+  socket = new WebSocket(`${config.wsProtocol}://${config.baseUrl}:${config.notificationPort}/notifications`, []);
 
   socket.addEventListener('message', (event) => {
     const data = JSON.parse(event.data);

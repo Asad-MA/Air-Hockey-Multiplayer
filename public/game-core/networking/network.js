@@ -131,5 +131,5 @@ class ColyseusNetwork extends INetworkService {
     }
 }
 
-const network = new ColyseusNetwork(`ws://${config.gameServerUrl}:${config.gameServerPort}`, sessionStorage.getItem("token"));
+const network = new ColyseusNetwork(`${config.wsProtocol}://${config.gameServerUrl}:${config.gameServerPort}`, sessionStorage.getItem("token"));
 export default network;

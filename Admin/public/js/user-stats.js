@@ -156,7 +156,7 @@ async function fetchLeaderboard({
 } = {}) {
     try {
         const query = new URLSearchParams({ period, sortBy, page, limit });
-        const response = await fetch(`http://localhost:3001/api/leaderboard?${query.toString()}`);
+        const response = await fetch(`http://${location.hostname}:3001/api/leaderboard?${query.toString()}`);
 
         if (!response.ok) {
             throw new Error(`Error: ${response.status}`);
@@ -179,7 +179,7 @@ async function fetchUsers({
 } = {}) {
     try {
         const query = new URLSearchParams({ sortBy, order, page, limit });
-        const response = await fetch(`http://localhost:3001/api/users?${query.toString()}`);
+        const response = await fetch(`http://${location.hostname}:3001/api/users?${query.toString()}`);
 
         if (!response.ok) {
             throw new Error(`Error: ${response.status}`);
@@ -198,7 +198,7 @@ async function fetchUsers({
 function getMatchHistory({ page = 1, limit = 5, sort = 'recent', result = 'all' }) {
         const query = new URLSearchParams({ page, limit, sort, result });
         $.ajax({
-            url: `http://localhost:3001/api/matchhistory?${query.toString()}`,
+            url: `http://${location.hostname}:3001/api/matchhistory?${query.toString()}`,
             method: 'GET',
             success: function (data) {
                 console.log("Match History:", data);
