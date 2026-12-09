@@ -17,6 +17,7 @@ import { getAudio } from '../audio/neonAudio.js';
 import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.js';
 import { fitZoom, visibleRect, textResolution, applyTextResolution } from '../utils/viewport.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
+import { createArcadeEngine } from '../physics/arcadeEngine.js';
 
 /**
  * Multiplayer game scene – client-side prediction + server reconciliation.
@@ -70,7 +71,7 @@ class Game extends Phaser.Scene {
 
   create() {
     // ---- per-match state (scene instances are reused between matches) ----
-    this.sim = new AirHockeyPhysics();           // replaced with the server's exact parameters on game_start
+    this.sim = this.makeSim();                   // replaced with the server's exact parameters on game_start
     this.bounds = paddleBounds('host');
     this.epoch = -1;
     this.phase = 'loading';                      // loading | countdown | playing | goal | over
@@ -152,6 +153,7 @@ class Game extends Phaser.Scene {
       this.destroyFx();
       if (this.offSettings) this.offSettings();
       this.alive = false;
+      if (this.sim) { this.sim.destroy(); this.sim = null; }
       if (this.settingsButton) this.settingsButton.destroy();
       this.stopTickers();
     });
@@ -236,7 +238,7 @@ class Game extends Phaser.Scene {
 
   /** Rebuild the scene from the server's description of the running match. */
   applyRejoin(r) {
-    this.sim = new AirHockeyPhysics(r.physics && r.physics.cfg);
+    this.sim = this.makeSim(r.physics && r.physics.cfg);
     this.epoch = r.epoch;
     this.prev = this.capture();
     if (r.scores) this.setScores(r.scores.you, r.scores.opp);
@@ -249,11 +251,11 @@ class Game extends Phaser.Scene {
 
   /** Positions (virtual units) of everything we draw, taken from the sim. */
   capture() {
-    const s = this.sim;
+    const st = this.sim.getState();
     return {
-      puck: { x: s.puck.x, y: s.puck.y },
-      me: { x: s.paddles.host.x, y: s.paddles.host.y },
-      opp: { x: s.paddles.guest.x, y: s.paddles.guest.y },
+      puck: { x: st.puck.x, y: st.puck.y },
+      me: { x: st.host.x, y: st.host.y },
+      opp: { x: st.guest.x, y: st.guest.y },
     };
   }
 
@@ -487,7 +489,7 @@ class Game extends Phaser.Scene {
     }
     this.stopTickers();
     this.infoOverlay.hide();                                    // a "paused" message may still be up
-    this.sim = new AirHockeyPhysics(physics && physics.cfg);   // exactly the server's parameters
+    this.sim = this.makeSim(physics && physics.cfg);   // exactly the server's parameters
     this.epoch = epoch;
     this.pending.length = 0;
     this.ticksSinceSnap = 0;
@@ -615,6 +617,15 @@ class Game extends Phaser.Scene {
       fontFamily: 'Tomorrow, Roboto, sans-serif', fontStyle: '700', fontSize: '14px', color: hex, letterSpacing: 2,
       resolution: this.textRes(),
     }).setOrigin(mine ? 0 : 1, 0.5).setDepth(5).setShadow(0, 0, hex, 10, true, true);
+  }
+
+  /**
+   * A prediction world: the SAME table the server simulates, on Phaser's Arcade Physics. Replacing the sim frees the
+   * old Arcade world (its helper zones) so nothing piles up across rejoins / restarts.
+   */
+  makeSim(cfg) {
+    if (this.sim) this.sim.destroy();
+    return new AirHockeyPhysics(cfg, createArcadeEngine(this, { width: TABLE.W, height: TABLE.H }));
   }
 
   /** Text resolution for the current camera zoom (keeps text crisp when the table is zoomed up on big screens). */
