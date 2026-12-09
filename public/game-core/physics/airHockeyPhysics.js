@@ -34,11 +34,11 @@ export const MOUTH_L = (TABLE.W - TABLE.GOAL_W) / 2;
 export const MOUTH_R = (TABLE.W + TABLE.GOAL_W) / 2;
 
 export const DEFAULTS = Object.freeze({
-  puckMaxSpeed: 900,        // units / s
-  paddleMaxSpeed: 2500,     // teleport guard for client-supplied input (units / s)
+  puckMaxSpeed: 2800,        // units / s
+  paddleMaxSpeed: 5500,     // teleport guard for client-supplied input (units / s)
   puckDrag: 0.15,           // exponential drag coefficient (1/s)
   wallRestitution: 0.92,
-  paddleRestitution: 0.88,
+  paddleRestitution: 0.99,
   paddleFollowTau: 0,       // s – 0 = paddle moves directly to its input target each tick
   minHitSpeed: 40,          // below this relative speed no hit event is emitted
 });
