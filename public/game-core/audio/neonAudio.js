@@ -55,12 +55,16 @@ class NeonAudio {
     this.lastTick = performance.now();
     this.lastSfx = {};
     this.listeners = new Set();
+    // Sound options. The server sends the real values with every match (src/config/gameSettings.js in the server repo).
+    this.opts = { goalSound: 'glitch-c.wav', gameStartSound: false };
+    this.loadingFiles = new Set();
     if (!this.enabled) return;
 
     this.build();
     this.offSettings = onSettingsChange(() => { this.applyVolumes(); this.listeners.forEach((fn) => fn(this)); });
     this.bank = new SampleBank();
     this.bank.build();                 // renders every drum / guitar / synth sample off the main thread
+    this.configure({});                // start fetching the goal sound file right away
     this.startTimer();
     // Keyboard shortcut: M toggles sound everywhere.
     this.onKey = (e) => { if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test((e.target && e.target.tagName) || '')) this.toggleMute(); };
@@ -309,12 +313,46 @@ class NeonAudio {
    * conceding = low buzzer + dropping "womp" + crowd groan. The score just dips underneath it.
    */
   goal(mine) {
-    if (!this.canPlay() || !this.bank.coreReady) return;
+    if (!this.canPlay()) return;
     const t = this.ctx.currentTime;
+    // The original goal sound: one recorded file (glitch-c.wav at 0.8 volume), the same for both sides.
+    const fileKey = this.opts.goalSound !== 'synth' ? `file:${this.opts.goalSound}` : null;
+    if (fileKey && this.bank.has(fileKey)) {
+      this.play(fileKey, t, { to: this.sfxBus, gain: 0.8 });
+      this.duckForSfx(mine ? 0.28 : 0.35, mine ? 1.6 : 1.3);
+      if (!mine) this.musicHit('goalAgainst');
+      return;
+    }
+    if (!this.bank.coreReady) return;
     this.play(mine ? 'goal:for' : 'goal:against', t, { to: this.sfxBus, gain: 1 });
     this.play(mine ? 'goal:for' : 'goal:against', t, { to: this.sfxVerb, gain: 0.35 });
     this.duckForSfx(mine ? 0.28 : 0.35, mine ? 1.6 : 1.3);
     if (!mine) this.musicHit('goalAgainst');
+  }
+
+  /** Apply the sound options from the server's settings file and fetch the goal sound file if one is named. */
+  configure(o = {}) {
+    if (typeof o.gameStartSound === 'boolean') this.opts.gameStartSound = o.gameStartSound;
+    if (typeof o.goalSound === 'string' && o.goalSound.trim()) this.opts.goalSound = o.goalSound.trim();
+    const name = this.opts.goalSound;
+    if (name !== 'synth') this.loadSoundFile(name);
+  }
+
+  /** Fetch + decode one file from assets/sfx into the sample bank (key `file:<name>`). Plain file names only. */
+  async loadSoundFile(name) {
+    const key = `file:${name}`;
+    if (!this.enabled || !/^[\w.-]+$/.test(name) || this.bank.has(key) || this.loadingFiles.has(key)) return;
+    this.loadingFiles.add(key);
+    try {
+      const res = await fetch(`game-core/assets/sfx/${name}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await this.ctx.decodeAudioData(await res.arrayBuffer());
+      this.bank.buffers.set(key, buf);
+    } catch (e) {
+      console.warn(`[audio] could not load sound "${name}", using the synthesised goal sound`, e);
+    } finally {
+      this.loadingFiles.delete(key);
+    }
   }
 
   countdownTick(last = false) {
@@ -329,7 +367,7 @@ class NeonAudio {
   }
 
   countdownGo() {
-    if (!this.canPlay()) return;
+    if (!this.canPlay() || !this.opts.gameStartSound) return;   // the "GO!" sting is off unless enabled in the settings file
     const c = this.ctx; const t = c.currentTime;
     [57, 64, 69, 76].forEach((m, i) => {
       const o = this.osc('sawtooth', midiToHz(m), t, 0.7); const lp = c.createBiquadFilter(); lp.type = 'lowpass';

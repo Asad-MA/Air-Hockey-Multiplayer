@@ -38,10 +38,11 @@ import { createArcadeEngine } from '../physics/arcadeEngine.js';
  * in its own simulation and the opponent is the "guest" (top).
  */
 
-const STEP = 1 / 60;
+// The fixed time step is NOT a constant: the server tells us its tick rate (src/config/gameSettings.js) and we run the same one.
+const DEFAULT_TICK_RATE = 60;
 const MAX_FRAME = 0.1;              // clamp long frames (tab switch) – never run a death spiral
-const MAX_PENDING = 180;            // 3s of unacknowledged inputs
-const OPP_EXTRAP_MAX_TICKS = 8;     // opponent paddle: constant-velocity guess, capped at ~133ms
+const MAX_PENDING_S = 3;            // seconds of unacknowledged inputs we keep for replay
+const OPP_EXTRAP_MAX_S = 0.133;     // opponent paddle: constant-velocity guess, capped at ~133ms
 const SMOOTH_TAU = { puck: 0.09, opp: 0.06 };      // seconds, decay of visual correction offset
 const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction is a teleport, not a glide
 // true : draw my paddle exactly at the pointer (lowest latency, but at very fast flicks it can overlap the puck
@@ -71,6 +72,7 @@ class Game extends Phaser.Scene {
 
   create() {
     // ---- per-match state (scene instances are reused between matches) ----
+    this.setTickRate(DEFAULT_TICK_RATE);         // replaced with the server's tick rate on game_start
     this.sim = this.makeSim();                   // replaced with the server's exact parameters on game_start
     this.bounds = paddleBounds('host');
     this.epoch = -1;
@@ -238,6 +240,7 @@ class Game extends Phaser.Scene {
 
   /** Rebuild the scene from the server's description of the running match. */
   applyRejoin(r) {
+    this.applyServerSettings(r.physics);
     this.sim = this.makeSim(r.physics && r.physics.cfg);
     this.epoch = r.epoch;
     this.prev = this.capture();
@@ -261,7 +264,7 @@ class Game extends Phaser.Scene {
 
   /** Opponent paddle target: last server position + capped constant-velocity guess. */
   oppTarget(ticks) {
-    const k = Math.min(ticks, OPP_EXTRAP_MAX_TICKS) * STEP;
+    const k = Math.min(ticks, this.oppExtrapMaxTicks) * this.step;
     return { x: this.oppSnap.x + this.oppSnap.vx * k, y: this.oppSnap.y + this.oppSnap.vy * k };
   }
 
@@ -270,8 +273,8 @@ class Game extends Phaser.Scene {
     this.sim.setPaddleTarget('host', input.x, input.y);
     const o = this.oppTarget(oppTicks);
     this.sim.setPaddleTarget('guest', o.x, o.y);
-    if (this.phase === 'playing') this.sim.step(STEP);
-    else this.sim.stepPaddles(STEP);   // countdown / goal pause
+    if (this.phase === 'playing') this.sim.step(this.step);
+    else this.sim.stepPaddles(this.step);   // countdown / goal pause
   }
 
   fixedTick() {
@@ -280,7 +283,7 @@ class Game extends Phaser.Scene {
     const input = { seq: ++this.seq, x: this.localTarget.x, y: this.localTarget.y };
     Network.sendMessage('input', { seq: input.seq, e: this.epoch, x: input.x, y: input.y });
     this.pending.push(input);
-    if (this.pending.length > MAX_PENDING) this.pending.shift();
+    if (this.pending.length > this.maxPending) this.pending.shift();
 
     this.simTick(input, ++this.ticksSinceSnap);
 
@@ -329,8 +332,8 @@ class Game extends Phaser.Scene {
     const dt = Math.min(delta / 1000, MAX_FRAME);
     if (this.phase === 'countdown' || this.phase === 'playing' || this.phase === 'goal') {
       this.acc += dt;
-      while (this.acc >= STEP) {
-        this.acc -= STEP;
+      while (this.acc >= this.step) {
+        this.acc -= this.step;
         this.fixedTick();
       }
     }
@@ -357,7 +360,7 @@ class Game extends Phaser.Scene {
 
   renderFrame(dt) {
     const cur = this.capture();
-    const a = clamp(this.acc / STEP, 0, 1);
+    const a = clamp(this.acc / this.step, 0, 1);
 
     const place = (key, sprite, p, c) => {
       const o = this.off[key];
@@ -489,6 +492,7 @@ class Game extends Phaser.Scene {
     }
     this.stopTickers();
     this.infoOverlay.hide();                                    // a "paused" message may still be up
+    this.applyServerSettings(physics);
     this.sim = this.makeSim(physics && physics.cfg);   // exactly the server's parameters
     this.epoch = epoch;
     this.pending.length = 0;
@@ -506,7 +510,7 @@ class Game extends Phaser.Scene {
     }
     this.time.delayedCall(countdown, () => {
       this.infoOverlay.show('Go!', 500);
-      this.audio.countdownGo();
+      this.audio.countdownGo();                   // silent unless gameStartSound is enabled in the server's gameSettings.js
       if (this.phase === 'countdown') this.phase = 'playing';
     });
   }
@@ -623,6 +627,22 @@ class Game extends Phaser.Scene {
    * A prediction world: the SAME table the server simulates, on Phaser's Arcade Physics. Replacing the sim frees the
    * old Arcade world (its helper zones) so nothing piles up across rejoins / restarts.
    */
+  /** The server decides how often the match is simulated; every time-based constant here follows from it. */
+  setTickRate(hz) {
+    const rate = Number.isFinite(hz) && hz >= 10 && hz <= 1000 ? hz : DEFAULT_TICK_RATE;
+    this.tickRate = rate;
+    this.step = 1 / rate;
+    this.maxPending = Math.ceil(MAX_PENDING_S * rate);
+    this.oppExtrapMaxTicks = Math.max(1, Math.round(OPP_EXTRAP_MAX_S * rate));
+  }
+
+  /** Tick rate + sound options from the server's settings file (sent with game_start and on re-join). */
+  applyServerSettings(physics) {
+    if (!physics) return;
+    this.setTickRate(physics.tickRate);
+    if (physics.audio) this.audio.configure(physics.audio);
+  }
+
   makeSim(cfg) {
     if (this.sim) this.sim.destroy();
     return new AirHockeyPhysics(cfg, createArcadeEngine(this, { width: TABLE.W, height: TABLE.H }));

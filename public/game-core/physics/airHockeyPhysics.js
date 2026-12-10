@@ -24,11 +24,11 @@
  * Coordinate system ("host perspective", table units): x right, y down, table is TABLE.W x TABLE.H.
  * Host paddle lives in the bottom half, guest paddle in the top half; goal mouths are centred on the end walls.
  *
- * One game tick (1/60 s) = SUBSTEPS fixed Arcade steps. Arcade has no continuous collision detection, so small
+ * One game tick (1/tickRate s) = round(dt * physicsHz) fixed Arcade steps (at least 1). Arcade has no continuous collision detection, so small
  * fixed sub-steps are what keep a fast puck from tunnelling through a paddle or wall.
  */
 
-export const PHYSICS_VERSION = 3;
+export const PHYSICS_VERSION = 4;
 
 export const TABLE = Object.freeze({
   W: 506,
@@ -49,7 +49,7 @@ export const DEFAULTS = Object.freeze({
   puckBounce: 0.93,         // Arcade bounce: how much speed survives a bounce (walls and paddles)
   puckMass: 1,
   paddleMass: 1,            // equal masses = Arcade reflects the puck off the paddle in the paddle's own frame
-  substeps: 4,              // Arcade steps per 1/60 s tick (240 Hz)
+  physicsHz: 240,           // Arcade steps per second inside every tick (so a tick of 1/60 s runs 4 steps)
   restSpeed: 3,             // below this the puck is considered stopped (units / s)
   minHitSpeed: 40,          // below this impact speed no hit event is emitted
 });
@@ -206,7 +206,7 @@ export class AirHockeyPhysics {
 
     this._drivePaddles(dt);
 
-    const n = cfg.substeps;
+    const n = Math.max(1, Math.round(dt * cfg.physicsHz));
     const h = dt / n;
     for (let i = 0; i < n; i++) {
       this._pv.x = puckBody.velocity.x;
