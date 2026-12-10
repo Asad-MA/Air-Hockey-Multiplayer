@@ -27,23 +27,40 @@ let ROOM;
 
 /*Connecting to the lobby/PublicRoom */
 
-client.joinOrCreate("LOBBY" , {})
-.then(room => {
-  console.log("Room Joined Successfully!", room);
+// A reload / navigation aborts any join that is still in flight. That is not an error worth telling the player about.
+let leavingPage = false;
+window.addEventListener("pagehide", () => { leavingPage = true; });
+window.addEventListener("beforeunload", () => { leavingPage = true; });
 
-  room.onMessage("challenge_room", async (data) => {
-    // alert(`Room Id: "${data.roomId}"`);
-     window.location.href = "/play-live/" + data.roomId;
-  })
+// Joins the shared lobby (needed for friend-challenge redirects). It is a background nicety, so a failure must
+// never interrupt the player with a blocking alert: retry quietly, log the reason.
+async function connectLobby() {
+  if (!sessionStorage.getItem("token")) {
+    // No login token in this tab yet (it is stored when the dashboard loads): nothing to join with.
+    console.info("Lobby: no session token in this tab yet, skipping the lobby connection.");
+    return;
+  }
+  try {
+    const room = await withRetry(() => client.joinOrCreate("LOBBY", {}), { timeoutMs: 8000, token: { get cancelled() { return leavingPage; } } });
+    console.log("Room Joined Successfully!", room);
 
-  room.onLeave((code)=>{
-    console.log("client left the room:: Please reconnect");
-  })
-})
-.catch(e => {
-  alert("Error While Joining Room: " + e.message);
-})
+    room.onMessage("challenge_room", async (data) => {
+      window.location.href = "/play-live/" + data.roomId;
+    });
+    // `error` / `Player_Data` are informational; handling them avoids "onMessage not registered" warnings.
+    room.onMessage("error", (message) => console.info("Lobby:", message));
+    room.onMessage("Player_Data", () => {});
+    room.onMessage("pong", () => {});
 
+    room.onLeave((code) => {
+      console.log("client left the lobby room, code", code);
+    });
+  } catch (e) {
+    if (leavingPage) return;                              // aborted by the reload itself
+    console.warn("Could not join the lobby room:", e && (e.message || e.code || e));
+  }
+}
+connectLobby();
 
 
 /*END*/ 
