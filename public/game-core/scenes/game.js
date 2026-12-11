@@ -16,7 +16,9 @@ import TrailLayer from '../components/trailLayer.js';
 import { getAudio } from '../audio/neonAudio.js';
 import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.js';
 import { fitZoom, visibleRect, textResolution, applyTextResolution } from '../utils/viewport.js';
-import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
+import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, MOUTH_L, MOUTH_R, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
+import Dev from '../dev/devTools.js';
+import { drawnPaddle } from '../utils/paddleView.js';
 import { createArcadeEngine } from '../physics/arcadeEngine.js';
 
 /**
@@ -45,10 +47,10 @@ const MAX_PENDING_S = 3;            // seconds of unacknowledged inputs we keep 
 const OPP_EXTRAP_MAX_S = 0.133;     // opponent paddle: constant-velocity guess, capped at ~133ms
 const SMOOTH_TAU = { puck: 0.09, opp: 0.06 };      // seconds, decay of visual correction offset
 const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction is a teleport, not a glide
-// true : draw my paddle exactly at the pointer (lowest latency, but at very fast flicks it can overlap the puck
-//        by up to one tick of motion because collisions are resolved on the 60Hz tick).
-// false: draw it from the simulation like everything else (never overlaps the puck, +<=1 frame latency).
-const DRAW_PADDLE_AT_POINTER = false;
+// My paddle is DRAWN at the pointer (see drawnPaddle()), not at the tick-quantised simulation position: input is sampled
+// every frame instead of every tick and there is no interpolation delay, so it follows the hand with no visible lag.
+// Collisions still use the simulated paddle; drawnPaddle() keeps the picture honest (never overlaps the puck).
+const PADDLE_LEAD_TICKS = 1.5;      // the drawn paddle may run at most this many ticks of travel ahead of the simulated one
 const LOCAL_HIT_DEDUPE_MS = 120;
 const PING_INTERVAL_MS = 2000;
 
@@ -110,6 +112,9 @@ class Game extends Phaser.Scene {
     // electric particle theme: arcs + glow on the puck and both paddles, sparks on the table frame
     this.createFx();
     this.settingsButton = new SettingsButton(this);
+    Dev.mount({ scene: this });                 // developer mode only: network lab + debug drawing (no-op for players)
+    this.debugGfx = null;
+    this.lastSnap = null;
     // changing the effects quality in the settings panel rebuilds the particle layers live
     this.offSettings = onSettingsChange((st, changed) => { if (changed.includes('effects')) this.createFx(); });
 
@@ -157,6 +162,8 @@ class Game extends Phaser.Scene {
       this.alive = false;
       if (this.sim) { this.sim.destroy(); this.sim = null; }
       if (this.settingsButton) this.settingsButton.destroy();
+      if (this.debugGfx) { this.debugGfx.destroy(); this.debugGfx = null; }
+      Dev.unmount();
       this.stopTickers();
     });
   }
@@ -286,6 +293,7 @@ class Game extends Phaser.Scene {
     if (this.pending.length > this.maxPending) this.pending.shift();
 
     this.simTick(input, ++this.ticksSinceSnap);
+    Dev.stat('pending', this.pending.length);
 
     // instant feedback for hits we predicted locally
     const now = performance.now();
@@ -301,6 +309,8 @@ class Game extends Phaser.Scene {
 
     // what is currently on screen (for the visual correction below)
     const before = this.shown;
+    const predicted = Dev.enabled ? this.capture() : null;     // what the local sim believed just before this snapshot
+    this.lastSnap = snap;
 
     while (this.pending.length && this.pending[0].seq <= snap.ack) this.pending.shift();
 
@@ -315,6 +325,13 @@ class Game extends Phaser.Scene {
       const now = this.capture();
       this.setOffset('puck', before.puck, now.puck);
       this.setOffset('opp', before.opp, now.opp);
+    }
+    if (predicted) {                                           // how wrong was the prediction? (developer mode only)
+      const now = this.capture();
+      const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      Dev.stat('corrPuck', d(predicted.puck, now.puck));
+      Dev.stat('corrOpp', d(predicted.opp, now.opp));
+      Dev.stat('corrMe', d(predicted.me, now.me));
     }
   }
 
@@ -341,6 +358,7 @@ class Game extends Phaser.Scene {
     this.renderFrame(dt);
     this.prevShown = before;
     this.checkPaddleWalls(Math.max(dt, 0.001));
+    if (Dev.enabled) { Dev.stat('fps', this.game.loop.actualFps); this.drawDebug(); }
     if (this.frameSparks) this.frameSparks.update(delta);
     if (this.trails) this.trails.update(delta);
     if (this.sparkSystem) this.sparkSystem.update(delta);
@@ -376,14 +394,55 @@ class Game extends Phaser.Scene {
     const puck = place('puck', this.puck, this.prev.puck, cur.puck);
     const opp = place('opp', this.paddle2, this.prev.opp, cur.opp);
 
-    // my paddle: simulation position (consistent with the puck) or the raw pointer target
-    const me = DRAW_PADDLE_AT_POINTER
-      ? this.localTarget
-      : { x: lerp(this.prev.me.x, cur.me.x, a), y: lerp(this.prev.me.y, cur.me.y, a) };
+    // my paddle: at the pointer, with no tick quantisation and no interpolation delay (collisions use the simulated paddle)
+    const me = this.drawnPaddle(cur.me, puck);
+    if (Dev.enabled) Dev.stat('drawLag', Math.hypot(this.localTarget.x - me.x, this.localTarget.y - me.y));
     const m = this.toScreen(me.x, me.y);
     this.paddle.setPosition(m.x, m.y);
 
     this.shown = { puck, opp, me };
+  }
+
+  /** Where my paddle is drawn: at the pointer, kept consistent with the simulation (see utils/paddleView.js). */
+  drawnPaddle(simMe, puck) {
+    return drawnPaddle(this.localTarget, simMe, puck, this.bounds, {
+      maxSpeed: this.sim.cfg.paddleMaxSpeed, step: this.step, leadTicks: PADDLE_LEAD_TICKS,
+    });
+  }
+
+  /** Developer mode: table, walls, physics circles, and (optionally) the server's latest snapshot as red ghosts. */
+  drawDebug() {
+    const on = Dev.enabled && (Dev.flags.hitboxes || Dev.flags.ghosts);
+    if (!on) { if (this.debugGfx) { this.debugGfx.destroy(); this.debugGfx = null; } return; }
+    if (!this.debugGfx) this.debugGfx = this.add.graphics().setDepth(60);
+    const g = this.debugGfx;
+    const sf = this.gameFrame.scaleFactor;
+    const S = (v) => v * sf;
+    g.clear();
+
+    if (Dev.flags.hitboxes) {
+      const P = (x, y) => this.toScreen(x, y);
+      const rect = (x, y, w, h, color) => { const p = P(x, y); g.lineStyle(1, color, 0.9).strokeRect(p.x, p.y, S(w), S(h)); };
+      const { W, H, WALL } = TABLE;
+      rect(0, 0, W, H, 0x00e5ff);
+      rect(WALL, WALL, W - 2 * WALL, H - 2 * WALL, 0x2a7fff);                 // the playfield the puck centre may reach +PUCK_R
+      rect(MOUTH_L, 0, MOUTH_R - MOUTH_L, WALL, 0x00ff88);                   // goal mouths
+      rect(MOUTH_L, H - WALL, MOUTH_R - MOUTH_L, WALL, 0x00ff88);
+      const circle = (o, r, color) => { const p = P(o.x, o.y); g.lineStyle(1.5, color, 1).strokeCircle(p.x, p.y, S(r)); };
+      const st = this.sim.getState();
+      circle(st.puck, TABLE.PUCK_R, 0xffffff);
+      circle(st.host, TABLE.PADDLE_R, 0x00e5ff);
+      circle(st.guest, TABLE.PADDLE_R, 0xff4fd8);
+      if (this.shown) circle(this.shown.me, TABLE.PADDLE_R, 0xffe14d);        // where my paddle is DRAWN
+      const t = P(this.localTarget.x, this.localTarget.y);
+      g.fillStyle(0xffe14d, 1).fillCircle(t.x, t.y, 3);                       // the pointer target
+    }
+
+    if (Dev.flags.ghosts && this.lastSnap) {
+      const s = this.lastSnap;
+      const ghost = (o, r) => { const p = this.toScreen(o.x, o.y); g.lineStyle(2, 0xff2a2a, 0.95).strokeCircle(p.x, p.y, S(r)); };
+      ghost(s.puck, TABLE.PUCK_R); ghost(s.you, TABLE.PADDLE_R); ghost(s.opp, TABLE.PADDLE_R);
+    }
   }
 
   toScreen(vx, vy) {
@@ -516,6 +575,12 @@ class Game extends Phaser.Scene {
   }
 
   onSnapshot(snap) {
+    if (Dev.enabled) {
+      const t = performance.now();
+      if (this.lastSnapAt) Dev.peak('snapGap', t - this.lastSnapAt);
+      this.lastSnapAt = t;
+      Dev.count('snap');
+    }
     this.reconcile(snap);
 
     // Effects for hits we did NOT already predict (e.g. an opponent hit we missed)
@@ -584,6 +649,7 @@ class Game extends Phaser.Scene {
 
   onPong(sentAt) {
     this.rtt = Date.now() - sentAt;
+    Dev.stat('rtt', this.rtt);
     if (this.logs.latency) this.logs.latency.textContent = `Ping: ${this.rtt}ms`;
   }
 
@@ -640,6 +706,8 @@ class Game extends Phaser.Scene {
   applyServerSettings(physics) {
     if (!physics) return;
     this.setTickRate(physics.tickRate);
+    Dev.stat('tick', this.tickRate);
+    Dev.stat('physics', physics.version);
     if (physics.audio) this.audio.configure(physics.audio);
   }
 

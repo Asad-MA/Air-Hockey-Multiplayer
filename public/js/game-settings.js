@@ -1,4 +1,5 @@
 import { getSettings, updateSettings, onSettingsChange, DEFAULT_AUDIO } from '/game-core/utils/settings.js';
+import { isDevMode, setDevMode, devModeLocked } from '/game-core/dev/devFlag.js';
 import {
   EFFECTS, EFFECT_LEVELS, QUALITY_LEVELS, QUALITY_LABELS, presetEffects,
 } from '/game-core/utils/fxQuality.js';
@@ -76,6 +77,22 @@ function render(root) {
       type: 'button', class: `gs-btn${st.muted ? ' is-muted' : ''}`, 'aria-pressed': String(st.muted), text: st.muted ? 'SOUND: MUTED' : 'SOUND: ON',
       onclick: () => updateSettings({ muted: !st.muted }),
     })));
+
+  // ── developer mode (only visible once it was switched on with ?dev=1; a deployment can lock it off) ──
+  if (!devModeLocked() && isDevMode()) {
+    body.append(el('div', { class: 'gs-block' },
+      el('h4', { class: 'gs-title' }, el('span', { text: 'Developer mode' }), el('span', { class: 'gs-custom', text: 'ON' })),
+      el('p', { class: 'gs-desc', text: 'A Network lab panel floats over matches on this device: simulate ping, jitter, packet loss and lag spikes, see live prediction stats and draw hitboxes. Other players are not affected.' }),
+      el('button', {
+        type: 'button', class: 'gs-btn', text: 'TURN OFF DEVELOPER MODE',
+        onclick: () => {
+          setDevMode(false);
+          const u = new URL(window.location.href); u.searchParams.delete('dev');   // or ?dev=1 would switch it straight back on
+          window.history.replaceState(null, '', u);
+          render(root);
+        },
+      })));
+  }
 
   // ── footer ──
   body.append(el('div', { class: 'gs-foot' },

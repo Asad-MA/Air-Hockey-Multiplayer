@@ -2,6 +2,7 @@ const Client = Colyseus.Client;
 
 import { INetworkService } from './INetworkService.js';
 import LatencyChecker from './LatencyChecker.js';
+import { netSim } from './netSim.js';
 import MessageHandler from './MessageHandler.js';
 import { config } from '../../js/config.js';
 import { withRetry } from '../../js/modules/retry.js';
@@ -65,7 +66,8 @@ class ColyseusNetwork extends INetworkService {
         const room = this.room;
         this.connected = true;
         room.onMessage('*', (type, data) => {
-            this.messageHandler.handle(type, data);
+            // Developer mode may delay / drop what arrives (netSim.js). Normal play: straight through.
+            netSim.in(type, () => { if (room === this.room) this.messageHandler.handle(type, data); });
         });
         room.onLeave((code) => {
             if (room !== this.room) return;            // a stale room object, ignore
@@ -112,14 +114,18 @@ class ColyseusNetwork extends INetworkService {
     }
 
     sendMessage(type, data) {
-        if (this.room && this.connected) {
+        if (!this.room || !this.connected) return;
+        const room = this.room;
+        // Developer mode may delay / drop what we send (netSim.js). Normal play: sent immediately.
+        netSim.out(type, () => {
+            if (room !== this.room || !this.connected) return;   // the connection changed while the message was "in flight"
             try {
-                this.room.send(type, data);
+                room.send(type, data);
             } catch (e) {
                 // the socket closed between our check and the send: the leave handler takes over
                 console.warn(`Could not send "${type}":`, e.message);
             }
-        }
+        });
     }
 
     addMessageListener(type, callback) {
