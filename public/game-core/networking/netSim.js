@@ -28,6 +28,10 @@ export const NET_PRESETS = Object.freeze([
   { id: 'far',   label: 'Overseas 220',         enabled: true,  rtt: 220, jitter: 20,  drop: 0,   spikeMs: 0 },
   { id: 'wifi',  label: 'Bad Wi-Fi',            enabled: true,  rtt: 90,  jitter: 90,  drop: 3,   spikeMs: 400 },
   { id: 'awful', label: 'Awful 450',            enabled: true,  rtt: 450, jitter: 160, drop: 8,   spikeMs: 1200 },
+  // the connections the game is tuned for (best / average / bad day in the main player region)
+  { id: 'reg200', label: 'Regional best 200',    enabled: true,  rtt: 200, jitter: 30,  drop: 0,   spikeMs: 0 },
+  { id: 'reg400', label: 'Regional avg 400',     enabled: true,  rtt: 400, jitter: 80,  drop: 0.5, spikeMs: 0 },
+  { id: 'bad600', label: 'Bad day 600',          enabled: true,  rtt: 600, jitter: 150, drop: 2,   spikeMs: 600 },
 ]);
 
 const LIMITS = {

@@ -20,6 +20,9 @@ const saveSim = () => { try { localStorage.setItem(SIM_KEY, JSON.stringify(netSi
 
 const STAT_ROWS = [
   ['Ping (RTT)', 'rtt', (v) => `${v} ms`],
+  ['Ping (from acks)', 'rttEst', (v) => `${v.toFixed(0)} ms`],
+  ['High-ping tuning', 'blend', (v) => `${Math.round(v * 100)} %`],
+  ['Replay / snapshot', 'replay', (v) => `${v} ticks`],
   ['Snapshots / s', 'snapRate', (v) => v.toFixed(0)],
   ['Snapshot gap (max)', 'snapGap', (v) => `${v.toFixed(0)} ms`],
   ['Inputs in flight', 'pending', (v) => `${v} ticks`],

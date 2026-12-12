@@ -18,6 +18,10 @@ import { ensureFxTextures, COLORS, fxEnabled, shakeAllowed } from '../utils/fx.j
 import { fitZoom, visibleRect, textResolution, applyTextResolution } from '../utils/viewport.js';
 import { AirHockeyPhysics, PHYSICS_VERSION, TABLE, MOUTH_L, MOUTH_R, paddleBounds, paddleStart } from '../physics/airHockeyPhysics.js';
 import Dev from '../dev/devTools.js';
+import {
+  netTuning, FULL_AT_MS, updateRttEstimate, ackedThisEpoch, oppTarget as coreOppTarget, simTick as coreSimTick,
+  replayFromSnapshot, decayOffset, correctionOffset,
+} from '../physics/predictionCore.js';
 import { drawnPaddle } from '../utils/paddleView.js';
 import { createArcadeEngine } from '../physics/arcadeEngine.js';
 
@@ -44,9 +48,9 @@ import { createArcadeEngine } from '../physics/arcadeEngine.js';
 const DEFAULT_TICK_RATE = 60;
 const MAX_FRAME = 0.1;              // clamp long frames (tab switch) – never run a death spiral
 const MAX_PENDING_S = 3;            // seconds of unacknowledged inputs we keep for replay
-const OPP_EXTRAP_MAX_S = 0.133;     // opponent paddle: constant-velocity guess, capped at ~133ms
-const SMOOTH_TAU = { puck: 0.09, opp: 0.06 };      // seconds, decay of visual correction offset
-const SNAP_DISTANCE = { puck: 300, opp: 200 };     // beyond this a correction is a teleport, not a glide
+// Opponent guess cap, correction smoothing and snap distances are NOT constants any more: they depend on the measured
+// ping (physics/predictionCore.js, netTuning). Good connections keep the original values; at 200-450 ms corrections
+// glide instead of teleporting. Measured with test/netlab in the server repo.
 // My paddle is DRAWN at the pointer (see drawnPaddle()), not at the tick-quantised simulation position: input is sampled
 // every frame instead of every tick and there is no interpolation delay, so it follows the hand with no visible lag.
 // Collisions still use the simulated paddle; drawnPaddle() keeps the picture honest (never overlaps the puck).
@@ -84,6 +88,9 @@ class Game extends Phaser.Scene {
     this.pending = [];                           // inputs sent but not yet acknowledged
     this.ticksSinceSnap = 0;
     this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
+    this.epochFirstSeq = 1;              // first input sequence number of the current epoch (see ackedThisEpoch)
+    this.rttEst = null;                  // round trip estimated from the input backlog (free, continuous), ms
+    this.queuedSnap = null;              // newest snapshot not yet applied: reconciled once per frame
     this.start = paddleStart('host');
     this.localTarget = { ...this.start };        // where the pointer wants my paddle
     this.lastLocalHit = { p: 0, w: 0 };
@@ -271,17 +278,12 @@ class Game extends Phaser.Scene {
 
   /** Opponent paddle target: last server position + capped constant-velocity guess. */
   oppTarget(ticks) {
-    const k = Math.min(ticks, this.oppExtrapMaxTicks) * this.step;
-    return { x: this.oppSnap.x + this.oppSnap.vx * k, y: this.oppSnap.y + this.oppSnap.vy * k };
+    return coreOppTarget(this.oppSnap, ticks, this.step, this.oppExtrapMaxTicks);
   }
 
   /** One deterministic tick – identical order to the server: inputs -> physics. */
   simTick(input, oppTicks) {
-    this.sim.setPaddleTarget('host', input.x, input.y);
-    const o = this.oppTarget(oppTicks);
-    this.sim.setPaddleTarget('guest', o.x, o.y);
-    if (this.phase === 'playing') this.sim.step(this.step);
-    else this.sim.stepPaddles(this.step);   // countdown / goal pause
+    coreSimTick(this.sim, input, this.oppTarget(oppTicks), this.step, this.phase === 'playing');
   }
 
   fixedTick() {
@@ -314,11 +316,15 @@ class Game extends Phaser.Scene {
 
     while (this.pending.length && this.pending[0].seq <= snap.ack) this.pending.shift();
 
-    this.sim.loadState({ puck: snap.puck, host: snap.you, guest: snap.opp });
-    this.oppSnap = { x: snap.opp.x, y: snap.opp.y, vx: snap.opp.vx, vy: snap.opp.vy };
-    for (let i = 0; i < this.pending.length; i++) this.simTick(this.pending[i], i + 1);
+    // the inputs still unacknowledged were in flight for one round trip: a free, continuous ping measurement
+    if (ackedThisEpoch(snap.ack, this.epochFirstSeq)) this.rttEst = updateRttEstimate(this.rttEst, this.pending.length, this.step);
+    this.applyTuning();
+
+    const replay = replayFromSnapshot(this.sim, snap, this.pending, {
+      step: this.step, oppMaxTicks: this.oppExtrapMaxTicks, playing: this.phase === 'playing',
+    });
+    this.oppSnap = replay.oppSnap;
     this.ticksSinceSnap = this.pending.length;
-    this.sim.drainEvents();            // replayed collisions already played (or not) – no duplicate effects
 
     this.prev = this.capture();        // no interpolation across the correction
     if (before) {
@@ -326,6 +332,9 @@ class Game extends Phaser.Scene {
       this.setOffset('puck', before.puck, now.puck);
       this.setOffset('opp', before.opp, now.opp);
     }
+    Dev.stat('rttEst', this.rttEst);
+    Dev.stat('blend', Math.max(0, Math.min(1, (this.rttEst - 60) / (FULL_AT_MS - 60))));
+    Dev.stat('replay', replay.replayed);
     if (predicted) {                                           // how wrong was the prediction? (developer mode only)
       const now = this.capture();
       const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -336,16 +345,13 @@ class Game extends Phaser.Scene {
   }
 
   setOffset(key, shown, target) {
-    const dx = shown.x - target.x;
-    const dy = shown.y - target.y;
-    const far = dx * dx + dy * dy > SNAP_DISTANCE[key] * SNAP_DISTANCE[key];
-    this.off[key].x = far ? 0 : dx;
-    this.off[key].y = far ? 0 : dy;
+    Object.assign(this.off[key], correctionOffset(shown, target, this.tuning.snapDistance[key]));
   }
 
   /* ───────────────────────── frame loop ───────────────────────── */
 
   update(time, delta) {
+    this.flushSnapshot();
     const dt = Math.min(delta / 1000, MAX_FRAME);
     if (this.phase === 'countdown' || this.phase === 'playing' || this.phase === 'goal') {
       this.acc += dt;
@@ -382,8 +388,7 @@ class Game extends Phaser.Scene {
 
     const place = (key, sprite, p, c) => {
       const o = this.off[key];
-      const k = Math.exp(-dt / SMOOTH_TAU[key]);
-      o.x *= k; o.y *= k;
+      decayOffset(o, dt, this.tuning.smoothTau[key], this.tuning.correctionSpeed[key]);
       const x = lerp(p.x, c.x, a) + o.x;
       const y = lerp(p.y, c.y, a) + o.y;
       const s = this.toScreen(x, y);
@@ -453,17 +458,19 @@ class Game extends Phaser.Scene {
   /* ───────────────────────── network handlers ───────────────────────── */
 
   registerListener() {
-    Network.addMessageListener('game_start', (m) => this.onGameStart(m));
+    // phase-changing messages first apply the snapshot that preceded them, so order is exactly as the server sent it
+    const ordered = (fn) => (m) => { this.flushSnapshot(); fn(m); };
+    Network.addMessageListener('game_start', ordered((m) => this.onGameStart(m)));
     Network.addMessageListener('game_state', (m) => this.onSnapshot(m));
-    Network.addMessageListener('Goal', (m) => this.handleGoal(m));
-    Network.addMessageListener('reset', (m) => this.handleReset(m));
+    Network.addMessageListener('Goal', ordered((m) => this.handleGoal(m)));
+    Network.addMessageListener('reset', ordered((m) => this.handleReset(m)));
     Network.addMessageListener('match_timer', (m) => { this.remainingMs = m.remaining; this.hud.update(m.remaining); });
     Network.addMessageListener('pong', (t) => this.onPong(t));
-    Network.addMessageListener('game_over', (m) => this.onGameOver(m));
+    Network.addMessageListener('game_over', ordered((m) => this.onGameOver(m)));
 
     // connection handling
-    Network.addMessageListener('game_paused', (m) => this.onPaused(m));
-    Network.addMessageListener('game_resumed', (m) => this.onResumed(m));
+    Network.addMessageListener('game_paused', ordered((m) => this.onPaused(m)));
+    Network.addMessageListener('game_resumed', ordered((m) => this.onResumed(m)));
     Network.addMessageListener('rejoin', (m) => this.scene.restart({ rejoin: m }));
     Network.addMessageListener('match_cancelled', (m) => this.onCancelled(m));
     Network.addMessageListener('__connection_lost', () => this.onConnectionLost());
@@ -555,6 +562,7 @@ class Game extends Phaser.Scene {
     this.sim = this.makeSim(physics && physics.cfg);   // exactly the server's parameters
     this.epoch = epoch;
     this.pending.length = 0;
+    this.epochFirstSeq = this.seq + 1;
     this.ticksSinceSnap = 0;
     this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
     this.prev = this.capture();
@@ -581,7 +589,9 @@ class Game extends Phaser.Scene {
       this.lastSnapAt = t;
       Dev.count('snap');
     }
-    this.reconcile(snap);
+    // Applied once per frame (flushSnapshot): after a stall a dozen snapshots arrive together and each one would replay
+    // the same pending inputs from scratch, which is a visible hitch on a phone at high ping. Only the newest matters.
+    this.queuedSnap = snap;
 
     // Effects for hits we did NOT already predict (e.g. an opponent hit we missed)
     if (snap.hits) {
@@ -590,6 +600,13 @@ class Game extends Phaser.Scene {
         if (now - this.lastLocalHit[h.k] > LOCAL_HIT_DEDUPE_MS) this.playHit(h);
       }
     }
+  }
+
+  flushSnapshot() {
+    const snap = this.queuedSnap;
+    if (!snap) return;
+    this.queuedSnap = null;
+    this.reconcile(snap);
   }
 
   /** k: 'p' puck vs paddle, 'w' puck vs wall / post. x,y in table units, s = impact speed. */
@@ -635,6 +652,7 @@ class Game extends Phaser.Scene {
     this.epoch = epoch;
     this.sim.reset();
     this.pending.length = 0;           // inputs from before the reset are void
+    this.epochFirstSeq = this.seq + 1; // ping samples are invalid until the server acks an input of this epoch
     this.ticksSinceSnap = 0;
     this.oppSnap = { ...paddleStart('guest'), vx: 0, vy: 0 };
     this.localTarget = { ...this.start };
@@ -699,7 +717,13 @@ class Game extends Phaser.Scene {
     this.tickRate = rate;
     this.step = 1 / rate;
     this.maxPending = Math.ceil(MAX_PENDING_S * rate);
-    this.oppExtrapMaxTicks = Math.max(1, Math.round(OPP_EXTRAP_MAX_S * rate));
+    this.applyTuning();
+  }
+
+  /** Re-derive the ping-dependent knobs (opponent guess, correction smoothing, snap distances) from the ping estimate. */
+  applyTuning() {
+    this.tuning = netTuning(this.rttEst);
+    this.oppExtrapMaxTicks = Math.max(1, Math.round(this.tuning.oppExtrapMaxS * this.tickRate));
   }
 
   /** Tick rate + sound options from the server's settings file (sent with game_start and on re-join). */
