@@ -20,7 +20,7 @@ Press `` ` `` (backtick) or the **hide** button to collapse it to a small `DEV` 
 
 | Control | What it does |
 | --- | --- |
-| Presets | `Off`, `LAN 10`, `Good 40`, `Average 80`, `Mobile 4G 120`, `Overseas 220`, `Bad Wi-Fi`, `Awful 450` (numbers are extra round-trip ms) |
+| Presets | `Off`, `LAN 10`, `Good 40`, `Average 80`, `Mobile 4G 120`, `Overseas 220`, `Bad Wi-Fi`, `Awful 450`, and the three the game is tuned for: `Regional best 200`, `Regional avg 400`, `Bad day 600` (numbers are extra round-trip ms) |
 | Extra ping | Round trip added on top of the real one; half is applied in each direction |
 | Jitter | Random spread of every message's delay. Delivery order is kept, like TCP: jitter shows up as bursts, not re-ordering |
 | Packet loss | % of *unreliable* traffic (inputs, snapshots, pings) that never arrives. Control messages (`game_start`, `Goal`, `game_over`, pause / resume ...) are never dropped |
@@ -32,7 +32,7 @@ Your last conditions are restored after a page reload. Ping shown in the HUD inc
 
 ### Live numbers
 
-`Ping (RTT)`, `Snapshots / s`, `Snapshot gap (max)` (longest silence from the server in the last 2 s),
+`Ping (RTT)` (ping message), `Ping (from acks)` (what the game itself measures from input acknowledgements and tunes by), `High-ping tuning` (0 % = the original smoothing, 100 % = fully tuned for 300 ms+), `Replay / snapshot` (ticks re-simulated per reconcile = CPU cost), `Snapshots / s`, `Snapshot gap (max)` (longest silence from the server in the last 2 s),
 `Inputs in flight` (ticks the client is ahead of the server's acknowledgement), `Puck / Opponent / My paddle correction`
 (how far the last snapshot moved the prediction, in table units; large and frequent = prediction is struggling),
 `Pointer -> sprite` (should be ~0 unless the paddle is held at the puck's edge), `Frame rate`, `Tick rate`, `Physics version`.
@@ -45,3 +45,11 @@ Your last conditions are restored after a page reload. Ping shown in the HUD inc
 * **Packet loss / spikes:** after a spike the puck may be pulled to the server's state; it should glide there
   (visual correction offset) rather than teleport, unless the error is larger than a few hundred units.
 * `Physics version` must be the same on both sides; a mismatch is logged in the console and prediction will drift.
+
+## High-ping tuning (200-600 ms)
+
+Above ~60 ms the game blends towards a tuning made for slow links (`physics/predictionCore.js`, fully applied at 300 ms+):
+corrections of the puck / opponent glide at a plausible speed instead of teleporting, the opponent paddle is not guessed
+far ahead, and a burst of snapshots after a stall is applied once per frame. Below 60 ms nothing changes.
+Try it with the `Regional avg 400` preset and watch `High-ping tuning` and the correction numbers. The measurements behind
+the numbers, and how to repeat them, are in the server repo: `test/netlab/README.md` (`npm run netlab`).
